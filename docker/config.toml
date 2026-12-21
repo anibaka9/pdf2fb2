@@ -1,0 +1,7 @@
+# Конфиг сервиса в контейнере (поверх пакетного src/pdf2fb2/config.toml).
+[api]
+key_file = "/secrets/opencode.key"
+ledger = "/data/spend.jsonl"
+cache_dir = "/data/cache/llm"
+# потолок трат сервиса на модели, всего (журнал /data/spend.jsonl); дальше — без моделей
+budget_usd = 5.0

@@ -1,0 +1,22 @@
+# pdf2fb2 — PDF -> FB2. Вход через proxy homeserver: /pdf2fb2/ -> pdf2fb2:8000.
+# Данные — /srv/pdf2fb2/data, ключ Zen — /srv/pdf2fb2/secrets/opencode.key (на сервере).
+name: pdf2fb2
+services:
+  pdf2fb2:
+    build: .
+    container_name: pdf2fb2
+    restart: unless-stopped
+    volumes:
+      - /srv/pdf2fb2/data:/data
+      - /srv/pdf2fb2/secrets:/secrets:ro
+    environment:
+      TZ: Asia/Bishkek
+    # модель разметки и tesseract занимают все ядра — оставляем запас остальным сервисам
+    cpus: 8
+    mem_limit: 6g
+    networks: [web]
+    labels:
+      deploy.rev: ${DEPLOY_REV:-dev}
+networks:
+  web:
+    external: true

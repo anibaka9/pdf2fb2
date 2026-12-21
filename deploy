@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# ./deploy — выложить pdf2fb2 на домашний сервер (как ./deploy <service> в homeserver).
+# Запускается на своей машине (Мак, ноутбук): Docker-контекст `home` = ssh://deploy@home.
+# Выкладывается только закоммиченный и запушенный main — на сервере ровно то, что в GitHub.
+# Какая версия работает: docker --context home inspect -f '{{index .Config.Labels "deploy.rev"}}' <контейнер>
+set -euo pipefail
+cd "$(dirname "$0")"
+die() { echo "deploy: $*" >&2; exit 1; }
+
+git fetch -q origin main || die "git fetch не удался"
+[ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die "не на ветке main"
+[ -z "$(git status --porcelain)" ] || die "есть незакоммиченные изменения"
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main не совпадает с GitHub: сначала push (или pull)"
+
+export DEPLOY_REV="$(git rev-parse --short HEAD) $(date '+%F %T')"
+docker --context "${DEPLOY_CONTEXT:-home}" compose -f compose.yaml up -d --build --pull always --remove-orphans
+docker --context "${DEPLOY_CONTEXT:-home}" compose -f compose.yaml ps
+echo "deploy: pdf2fb2 → $DEPLOY_REV"

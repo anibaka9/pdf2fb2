@@ -31,6 +31,11 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("--work", type=Path, default=Path("work"))
     inspect.add_argument("--force", action="store_true", help="пересчитать, не брать из кэша")
     sub.add_parser("spend", help="расходы на модели по журналу")
+    serve = sub.add_parser("serve", help="веб-сервис: загрузка, очередь, OPDS")
+    serve.add_argument("--data", type=Path, default=Path("data"), help="папка данных сервиса")
+    serve.add_argument("--host", default="0.0.0.0")
+    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--no-llm", action="store_true", help="без моделей")
     return parser
 
 
@@ -71,6 +76,11 @@ def main(argv: list[str] | None = None) -> int:
 
         c = Client()
         print(f"потрачено ${c.spent():.4f} из ${c.budget:.2f} (журнал {c.ledger})")
+        return 0
+    if args.command == "serve":
+        from pdf2fb2.service import serve as run
+
+        run(args.data, args.host, args.port, llm=not args.no_llm)
         return 0
     return 2
 

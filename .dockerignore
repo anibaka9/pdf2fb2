@@ -1,0 +1,10 @@
+.venv
+.git
+work
+out
+logs
+tests
+docs
+*.pdf
+*.fb2
+__pycache__

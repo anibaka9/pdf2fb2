@@ -1,0 +1,344 @@
+"""Сервис: загрузка PDF через веб, очередь конвертации, отчёты, OPDS-каталог готовых книг.
+
+Только стандартная библиотека: сервис для одного человека внутри tailnet, за Caddy, который
+снимает префикс пути (`/pdf2fb2/…` → `/…`), поэтому все ссылки на страницах — относительные.
+
+Данные (`--data`, в контейнере `/data`):
+    jobs/<id>.json       задание: имя, статус, итог проверок, ошибка
+    inbox/<id>.pdf       загруженный PDF
+    books/<id>.fb2       результат, рядом <id>.report.md
+    work/                кэш этапов конвейера
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import queue
+import re
+import threading
+import time
+import traceback
+import urllib.parse
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from lxml import etree
+
+MAX_UPLOAD = 512 * 1024 * 1024  # 512 МБ
+_ID = re.compile(r"^[0-9a-f]{16}$")
+FB2_NS = "{http://www.gribuser.ru/xml/fictionbook/2.0}"
+
+
+@dataclass
+class JobInfo:
+    id: str
+    name: str  # имя загруженного файла
+    status: str = "queued"  # queued, running, done, failed
+    added: str = ""
+    finished: str = ""
+    seconds: float = 0.0
+    report: str = ""  # ok / warn / fail
+    title: str = ""
+    authors: str = ""
+    error: str = ""
+
+
+class Store:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        for d in ("jobs", "inbox", "books", "work"):
+            (root / d).mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+
+    def path(self, kind: str, job_id: str, ext: str) -> Path:
+        return self.root / kind / f"{job_id}{ext}"
+
+    def save(self, job: JobInfo) -> None:
+        with self.lock:
+            p = self.path("jobs", job.id, ".json")
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(asdict(job), ensure_ascii=False, indent=1), "utf-8")
+            tmp.replace(p)
+
+    def get(self, job_id: str) -> JobInfo | None:
+        p = self.path("jobs", job_id, ".json")
+        if not _ID.match(job_id) or not p.exists():
+            return None
+        return JobInfo(**json.loads(p.read_text("utf-8")))
+
+    def all(self) -> list[JobInfo]:
+        jobs = [
+            JobInfo(**json.loads(p.read_text("utf-8"))) for p in (self.root / "jobs").glob("*.json")
+        ]
+        return sorted(jobs, key=lambda j: j.added, reverse=True)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _fb2_meta(path: Path) -> tuple[str, str]:
+    """Название и авторы из готового FB2 — для списка и OPDS."""
+    try:
+        tree = etree.parse(str(path))
+    except (OSError, etree.XMLSyntaxError):
+        return "", ""
+    ti = tree.find(f".//{FB2_NS}title-info")
+    if ti is None:
+        return "", ""
+    title = ti.findtext(f"{FB2_NS}book-title") or ""
+    names = []
+    for a in ti.findall(f"{FB2_NS}author"):
+        parts = [a.findtext(f"{FB2_NS}{k}") or "" for k in ("first-name", "last-name")]
+        name = " ".join(p for p in parts if p) or a.findtext(f"{FB2_NS}nickname") or ""
+        if name:
+            names.append(name)
+    return title, ", ".join(names)
+
+
+# --- очередь ---------------------------------------------------------------------------
+
+
+class Worker(threading.Thread):
+    """Одно задание за раз: этапы и так занимают все ядра."""
+
+    def __init__(self, store: Store, llm: bool = True) -> None:
+        super().__init__(daemon=True)
+        self.store = store
+        self.llm = llm
+        self.q: queue.Queue[str] = queue.Queue()
+        # после перезапуска — недоделанные задания снова в очередь
+        for job in sorted(store.all(), key=lambda j: j.added):
+            if job.status in ("queued", "running"):
+                job.status = "queued"
+                store.save(job)
+                self.q.put(job.id)
+
+    def submit(self, job_id: str) -> None:
+        self.q.put(job_id)
+
+    def run(self) -> None:
+        while True:
+            job_id = self.q.get()
+            job = self.store.get(job_id)
+            if job is None or job.status != "queued":
+                continue
+            self.process(job)
+
+    def process(self, job: JobInfo) -> None:
+        from pdf2fb2.pipeline import convert
+
+        job.status = "running"
+        self.store.save(job)
+        start = time.monotonic()
+        out = self.store.path("books", job.id, ".fb2")
+        try:
+            report = convert(
+                self.store.path("inbox", job.id, ".pdf"),
+                out,
+                work_root=self.store.root / "work",
+                llm=self.llm,
+            )
+            job.report = report.status
+            job.title, job.authors = _fb2_meta(out)
+            job.status = "done"
+        except Exception as e:  # noqa: BLE001 — задание падает, сервис живёт
+            job.status = "failed"
+            job.error = f"{type(e).__name__}: {e}"
+            (self.store.root / "jobs" / f"{job.id}.trace.txt").write_text(
+                traceback.format_exc(), "utf-8"
+            )
+        job.seconds = round(time.monotonic() - start, 1)
+        job.finished = _now()
+        self.store.save(job)
+
+
+# --- веб -------------------------------------------------------------------------------
+
+PAGE = """<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pdf2fb2</title>
+<style>
+body {{ font: 16px/1.45 system-ui, sans-serif; max-width: 860px; margin: 2em auto; padding: 0 1em; color: #222; }}
+h1 {{ font-size: 1.4em; }}
+table {{ border-collapse: collapse; width: 100%; }}
+td, th {{ text-align: left; padding: .35em .5em; border-bottom: 1px solid #ddd; vertical-align: top; }}
+.muted {{ color: #777; font-size: .9em; }}
+#drop {{ border: 2px dashed #aaa; border-radius: 8px; padding: 1.5em; text-align: center; margin: 1em 0; }}
+#drop.over {{ border-color: #36c; background: #f3f7ff; }}
+</style></head><body>
+<h1>PDF → FB2</h1>
+<div id="drop">Перетащите PDF сюда или <input type="file" id="file" accept=".pdf,application/pdf" multiple>
+<div id="msg" class="muted"></div></div>
+<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a></p>
+<table><tr><th>Книга</th><th>Статус</th><th></th></tr>
+{rows}
+</table>
+<script>
+const msg = document.getElementById('msg');
+async function send(files) {{
+  for (const f of files) {{
+    msg.textContent = 'Загружаю ' + f.name + '…';
+    const r = await fetch('api/upload', {{method: 'POST', body: f,
+      headers: {{'X-Filename': encodeURIComponent(f.name), 'Content-Type': 'application/pdf'}}}});
+    msg.textContent = r.ok ? 'Готово: ' + f.name : 'Ошибка: ' + await r.text();
+  }}
+  setTimeout(() => location.reload(), 500);
+}}
+document.getElementById('file').onchange = e => send(e.target.files);
+const drop = document.getElementById('drop');
+drop.ondragover = e => {{ e.preventDefault(); drop.classList.add('over'); }};
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => {{ e.preventDefault(); drop.classList.remove('over'); send(e.dataTransfer.files); }};
+{refresh}
+</script></body></html>"""
+
+STATUS = {"queued": "в очереди", "running": "идёт…", "done": "готово", "failed": "ошибка"}
+REPORT = {"ok": "✅", "warn": "⚠️", "fail": "❌"}
+
+
+def _row(j: JobInfo) -> str:
+    e = html.escape
+    name = e(j.title or j.name)
+    sub = e(j.authors) if j.authors else e(j.name) if j.title else ""
+    status = STATUS.get(j.status, j.status)
+    if j.status == "done":
+        status = f"{REPORT.get(j.report, '')} {status} <span class=muted>{j.seconds:.0f} с</span>"
+        links = f'<a href="books/{j.id}.fb2">FB2</a> · <a href="books/{j.id}.report">отчёт</a>'
+    elif j.status == "failed":
+        status += f"<br><span class=muted>{e(j.error[:200])}</span>"
+        links = ""
+    else:
+        links = ""
+    return f"<tr><td>{name}<br><span class=muted>{sub}</span></td><td>{status}</td><td>{links}</td></tr>"
+
+
+def _opds(jobs: list[JobInfo]) -> str:
+    """OPDS 1.2: один acquisition-фид со всеми готовыми книгами."""
+    e = html.escape
+    entries = []
+    for j in jobs:
+        if j.status != "done":
+            continue
+        authors = "".join(
+            f"<author><name>{e(a.strip())}</name></author>"
+            for a in j.authors.split(",")
+            if a.strip()
+        )
+        entries.append(
+            f"""<entry><title>{e(j.title or j.name)}</title><id>urn:pdf2fb2:{j.id}</id>
+<updated>{e(j.finished or j.added)}</updated>{authors}
+<link rel="http://opds-spec.org/acquisition" href="books/{j.id}.fb2" type="application/fb2+xml"/>
+</entry>"""
+        )
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<id>urn:pdf2fb2:catalog</id><title>pdf2fb2</title><updated>{_now()}</updated>
+<link rel="self" href="opds" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+<link rel="start" href="opds" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+{"".join(entries)}
+</feed>"""
+
+
+def _safe_name(name: str) -> str:
+    stem = Path(name).stem
+    stem = re.sub(r"[^\w\-. ]+", "_", stem, flags=re.UNICODE).strip(" ._") or "book"
+    return stem[:120]
+
+
+def make_handler(store: Store, worker: Worker):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "pdf2fb2"
+
+        def log_message(self, fmt: str, *args) -> None:  # тише: только ошибки
+            if args and str(args[1])[:1] in "45":
+                super().log_message(fmt, *args)
+
+        def _send(self, code: int, body: bytes | str, ctype: str, headers: dict | None = None):
+            data = body.encode() if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            self.do_GET()
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/healthz":
+                return self._send(200, "ok", "text/plain")
+            if path in ("/", ""):
+                jobs = store.all()
+                busy = any(j.status in ("queued", "running") for j in jobs)
+                page = PAGE.format(
+                    rows="\n".join(_row(j) for j in jobs)
+                    or "<tr><td colspan=3 class=muted>пока пусто</td></tr>",
+                    refresh="setTimeout(() => location.reload(), 5000);" if busy else "",
+                )
+                return self._send(200, page, "text/html; charset=utf-8")
+            if path == "/api/jobs":
+                body = json.dumps([asdict(j) for j in store.all()], ensure_ascii=False)
+                return self._send(200, body, "application/json; charset=utf-8")
+            if path == "/opds":
+                return self._send(
+                    200,
+                    _opds(store.all()),
+                    "application/atom+xml;profile=opds-catalog;charset=utf-8",
+                )
+            m = re.fullmatch(r"/books/([0-9a-f]{16})\.(fb2|report)", path)
+            if m:
+                job = store.get(m[1])
+                if job is None or job.status != "done":
+                    return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
+                if m[2] == "fb2":
+                    data = store.path("books", job.id, ".fb2").read_bytes()
+                    fname = _safe_name(job.title or job.name) + ".fb2"
+                    cd = "attachment; filename*=UTF-8''" + urllib.parse.quote(fname)
+                    return self._send(200, data, "application/fb2+xml", {"Content-Disposition": cd})
+                rep = store.path("books", job.id, ".report.md").read_text("utf-8")
+                return self._send(200, rep, "text/plain; charset=utf-8")
+            return self._send(404, "не найдено", "text/plain; charset=utf-8")
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = urllib.parse.urlsplit(self.path).path
+            if path != "/api/upload":
+                return self._send(404, "не найдено", "text/plain; charset=utf-8")
+            size = int(self.headers.get("Content-Length") or 0)
+            if size <= 0 or size > MAX_UPLOAD:
+                return self._send(413, "файл пустой или больше 512 МБ", "text/plain; charset=utf-8")
+            name = urllib.parse.unquote(self.headers.get("X-Filename") or "book.pdf")
+            data = self.rfile.read(size)
+            if not data.startswith(b"%PDF"):
+                return self._send(415, "это не PDF", "text/plain; charset=utf-8")
+            job_id = hashlib.sha256(data).hexdigest()[:16]
+            existing = store.get(job_id)
+            if existing and existing.status in ("queued", "running", "done"):
+                return self._send(
+                    200, json.dumps(asdict(existing), ensure_ascii=False), "application/json"
+                )
+            store.path("inbox", job_id, ".pdf").write_bytes(data)
+            job = JobInfo(job_id, Path(name).name, added=_now())
+            store.save(job)
+            worker.submit(job_id)
+            return self._send(202, json.dumps(asdict(job), ensure_ascii=False), "application/json")
+
+    return Handler
+
+
+def serve(data: Path, host: str = "0.0.0.0", port: int = 8000, llm: bool = True) -> None:
+    store = Store(data)
+    worker = Worker(store, llm=llm)
+    worker.start()
+    httpd = ThreadingHTTPServer((host, port), make_handler(store, worker))
+    print(f"pdf2fb2: http://{host}:{port}/ данные {data}", flush=True)
+    httpd.serve_forever()

@@ -76,6 +76,9 @@ def convert(
     from pdf2fb2.llm import BudgetExceeded, Client
 
     client = Client(job_dir=job.dir) if llm else None
+    if client is not None and not client.key_file.exists():
+        extra.append(checks.Check("модели", checks.WARN, f"нет ключа {client.key_file} — без них"))
+        client = None
     if pages_to_ocr(doc):
         try:
             doc, ocr_check = job.ocr(doc, client, force=force)

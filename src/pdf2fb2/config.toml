@@ -1,0 +1,29 @@
+# Конфиг по умолчанию. Свои значения — в ~/.config/pdf2fb2/config.toml (или $PDF2FB2_CONFIG):
+# там достаточно указать то, что меняется. В сервисе — /srv/pdf2fb2/secrets/config.toml.
+
+[api]
+# OpenCode Zen: оплата с баланса, разрешён для сторонних клиентов (см. docs/decisions.md)
+base_url = "https://opencode.ai/zen/v1"
+key_file = "~/.config/pdf2fb2/opencode.key"
+budget_usd = 5.0  # потолок по журналу расходов: дальше вызовы прекращаются
+ledger = "~/.local/share/pdf2fb2/spend.jsonl"
+cache_dir = "~/.cache/pdf2fb2/llm"
+
+# Модель на этап. Цены (за 1 млн токенов, вход/выход) на 2026-12-21 —
+# deepseek-v4.1-flash 0.12/0.48, qwen3.8-flash 0.15/0.47, glm-5.3-flash 0.15/0.50.
+
+[stages.profile]  # профиль книги: один вызов на книгу
+model = "deepseek-v4.1-flash"
+max_tokens = 8000
+reasoning_effort = "none"
+json = true
+
+[stages.proofread]  # вычитка правками: много вызовов, дёшево
+model = "deepseek-v4.1-flash"
+max_tokens = 8000
+reasoning_effort = "none"
+json = true
+
+[stages.vision]  # страница картинкой: формулы, таблицы, сомнительные места
+model = "qwen3.8-flash"
+max_tokens = 8000

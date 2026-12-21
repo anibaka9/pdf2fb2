@@ -42,7 +42,9 @@ class Job:
         return doc
 
 
-def convert(pdf: Path, output: Path, work_root: Path, force: bool = False) -> checks.Report:
+def convert(
+    pdf: Path, output: Path, work_root: Path, force: bool = False, llm: bool = True
+) -> checks.Report:
     """PDF -> FB2 + отчёт проверок (`<output>.report.md` рядом и в папке задания)."""
     job = Job(pdf, work_root)
     doc = job.extract(force=force)
@@ -50,12 +52,37 @@ def convert(pdf: Path, output: Path, work_root: Path, force: bool = False) -> ch
     book, stats = built.book, built.stats
     (job.dir / "build").mkdir(exist_ok=True)
     job.path("build", "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
+    extra = []
+    from pdf2fb2.llm import BudgetExceeded, Client
+    from pdf2fb2.profile import apply_profile, make_profile
+    from pdf2fb2.proofread import proofread
+
+    client = Client(job_dir=job.dir) if llm else None
+    if client:
+        try:
+            prof = make_profile(doc, client)
+            apply_profile(book, prof)
+            got = [
+                k for k in ("title", "authors", "year", "genre", "annotation") if getattr(prof, k)
+            ]
+            st = checks.WARN if prof.rejected else checks.OK
+            msg = f"из модели: {', '.join(got) or 'ничего'}; ${prof.cost:.4f}"
+            extra.append(checks.Check("профиль", st, msg, prof.rejected))
+        except BudgetExceeded as e:
+            extra.append(checks.Check("профиль", checks.WARN, f"не выполнен: {e}"))
+    try:
+        pr = proofread(book, built.hyphen_guesses, client)
+        st = checks.WARN if pr.errors else checks.OK
+        summary = ", ".join(f"{k}: {v}" for k, v in sorted(pr.stats.items()))
+        extra.append(checks.Check("вычитка", st, f"{summary}; ${pr.cost:.4f}", pr.errors))
+    except BudgetExceeded as e:
+        extra.append(checks.Check("вычитка", checks.WARN, f"не выполнена: {e}"))
     output.parent.mkdir(parents=True, exist_ok=True)
     write(book, output)
     rules = ", ".join(f"{k}: {v}" for k, v in sorted(stats.items()))
     stage = checks.Check("правила сборки", checks.OK, rules)
     report = checks.run(
-        doc, book, fb2_path=output, extra_dropped=built.dropped, extra_checks=[stage]
+        doc, book, fb2_path=output, extra_dropped=built.dropped, extra_checks=[stage, *extra]
     )
     report.save(job.path("report", "report.json"))
     output.with_suffix(".report.md").write_text(report.markdown(), encoding="utf-8")

@@ -22,10 +22,14 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument(
         "--work", type=Path, default=Path("work"), help="папка заданий с кэшем этапов"
     )
+    convert.add_argument(
+        "--no-llm", action="store_true", help="без моделей: только правила (бесплатно)"
+    )
     inspect = sub.add_parser("inspect", help="разведка: текстовый слой, колонтитулы, закладки")
     inspect.add_argument("pdf", type=Path)
     inspect.add_argument("--work", type=Path, default=Path("work"))
     inspect.add_argument("--force", action="store_true", help="пересчитать, не брать из кэша")
+    sub.add_parser("spend", help="расходы на модели по журналу")
     return parser
 
 
@@ -38,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"нет файла: {args.pdf}", file=sys.stderr)
             return 2
         output = args.output or args.pdf.with_suffix(".fb2")
-        report = convert(args.pdf, output, work_root=args.work)
+        report = convert(args.pdf, output, work_root=args.work, llm=not args.no_llm)
         print(output)
         print(report.markdown())
         return 0 if report.status != "fail" else 1
@@ -58,6 +62,12 @@ def main(argv: list[str] | None = None) -> int:
             print("  " * t.level + f"{t.title}  [{t.page + 1}]")
         if len(doc.toc) > 30:
             print(f"  … ещё {len(doc.toc) - 30} пунктов оглавления")
+        return 0
+    if args.command == "spend":
+        from pdf2fb2.llm import Client
+
+        c = Client()
+        print(f"потрачено ${c.spent():.4f} из ${c.budget:.2f} (журнал {c.ledger})")
         return 0
     return 2
 

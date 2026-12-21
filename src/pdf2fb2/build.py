@@ -70,6 +70,7 @@ class Ctx:
     notes: list[Note] = field(default_factory=list)
     stats: Counter[str] = field(default_factory=Counter)
     dropped: dict[str, str] = field(default_factory=dict)  # id строки -> причина
+    hyphen_guesses: Counter[tuple[str, str]] = field(default_factory=Counter)  # (до, после)
     synthetic: dict[int, list[Item]] = field(default_factory=dict)  # страница -> заголовки
     flow: dict[int, list[Line]] = field(default_factory=dict)  # строки текста страницы
     page_margins: dict[int, Margins] = field(default_factory=dict)
@@ -95,6 +96,7 @@ class Built:
     book: Book
     stats: dict
     dropped: dict[str, str]  # строки, выброшенные сборкой, с причиной (для проверок)
+    hyphen_guesses: Counter[tuple[str, str]] = field(default_factory=Counter)
 
 
 _BULLET = re.compile(r"^\s*([•▪◦●■–—\-*]|\d{1,2}[.)]|[a-zа-я]\))[\s\t]", re.I)
@@ -179,7 +181,7 @@ def build(doc: Doc, pdf_path: Path) -> Built:
     )
     if ctx.binaries and doc.pages and not by_page.get(0):
         book.cover_id = ctx.binaries[0].id
-    return Built(book, dict(ctx.stats), ctx.dropped)
+    return Built(book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses)
 
 
 # --- словарь документа ------------------------------------------------------------------
@@ -363,6 +365,8 @@ def _dehyphenate(tail: str, head: str, ctx: Ctx) -> tuple[str, str]:
         ctx.stats["hyphen_kept"] += 1
         return "", tail  # «мир-системы», «Северо-Западный»: дефис настоящий
     ctx.stats["hyphen_joined" if joined else "hyphen_guess"] += 1
+    if not joined:
+        ctx.hyphen_guesses[(m1.group(1), m2.group(1))] += 1  # спросим у модели
     return "", tail[:-1]
 
 

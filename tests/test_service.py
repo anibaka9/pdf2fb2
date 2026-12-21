@@ -63,3 +63,24 @@ def test_restart_requeues(tmp_path):
     w = Worker(store, llm=False)
     assert w.q.qsize() == 1
     assert store.get("0123456789abcdef").status == "queued"
+
+
+def test_submit_cli(tmp_path, notes_pdf, capsys, monkeypatch):
+    import pdf2fb2.client as client
+    from pdf2fb2.client import submit
+
+    monkeypatch.setattr(client, "POLL", 0.2)
+
+    store = Store(tmp_path / "data")
+    worker = Worker(store, llm=False)
+    worker.start()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, worker))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        out = tmp_path / "book.fb2"
+        rc = submit(notes_pdf, f"http://127.0.0.1:{httpd.server_address[1]}", out, 120)
+        text = capsys.readouterr().out
+        assert rc == 0, text
+        assert "Отчёт проверок" in text and out.read_bytes().startswith(b"<?xml")
+    finally:
+        httpd.shutdown()

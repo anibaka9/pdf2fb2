@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -31,6 +32,17 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("--work", type=Path, default=Path("work"))
     inspect.add_argument("--force", action="store_true", help="пересчитать, не брать из кэша")
     sub.add_parser("spend", help="расходы на модели по журналу")
+    submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
+    submit.add_argument("pdf", type=Path)
+    submit.add_argument(
+        "--server",
+        default=os.environ.get("PDF2FB2_URL", "http://localhost:8080/pdf2fb2/"),
+        help="адрес сервиса (или $PDF2FB2_URL)",
+    )
+    submit.add_argument(
+        "-o", "--output", type=Path, help="куда сохранить FB2 (иначе — только ссылка)"
+    )
+    submit.add_argument("--timeout", type=int, default=3600, help="ждать не дольше, с")
     serve = sub.add_parser("serve", help="веб-сервис: загрузка, очередь, OPDS")
     serve.add_argument("--data", type=Path, default=Path("data"), help="папка данных сервиса")
     serve.add_argument("--host", default="0.0.0.0")
@@ -77,6 +89,10 @@ def main(argv: list[str] | None = None) -> int:
         c = Client()
         print(f"потрачено ${c.spent():.4f} из ${c.budget:.2f} (журнал {c.ledger})")
         return 0
+    if args.command == "submit":
+        from pdf2fb2.client import submit as send
+
+        return send(args.pdf, args.server, args.output, args.timeout)
     if args.command == "serve":
         from pdf2fb2.service import serve as run
 

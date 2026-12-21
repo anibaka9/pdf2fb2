@@ -16,6 +16,7 @@
 ## Как пользоваться
 
 - Командная строка: `uv run pdf2fb2 convert книга.pdf -o книга.fb2` — FB2 и рядом `книга.report.md`. `--no-llm` — без моделей (бесплатно, только правила и tesseract), `--force` — пересчитать разведку и OCR. `uv run pdf2fb2 spend` — сколько потрачено на модели.
+- Отправить в сервис и дождаться: `uv run pdf2fb2 submit книга.pdf -o книга.fb2` (адрес — `--server` или `$PDF2FB2_URL`, по умолчанию `http://localhost:8080/pdf2fb2/`). Навык Claude — `.claude/skills/pdf2fb2`.
 - Сервис: `uv run pdf2fb2 serve --data data` → страница загрузки на `:8000`, список заданий с отчётами, `opds` — каталог готовых книг для читалки, `healthz`.
 
 ## Сервис на сервере `home`

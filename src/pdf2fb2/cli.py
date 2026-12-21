@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument(
         "--no-llm", action="store_true", help="без моделей: только правила (бесплатно)"
     )
+    convert.add_argument("--force", action="store_true", help="пересчитать разведку и OCR")
     inspect = sub.add_parser("inspect", help="разведка: текстовый слой, колонтитулы, закладки")
     inspect.add_argument("pdf", type=Path)
     inspect.add_argument("--work", type=Path, default=Path("work"))
@@ -42,7 +43,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"нет файла: {args.pdf}", file=sys.stderr)
             return 2
         output = args.output or args.pdf.with_suffix(".fb2")
-        report = convert(args.pdf, output, work_root=args.work, llm=not args.no_llm)
+        report = convert(
+            args.pdf, output, work_root=args.work, force=args.force, llm=not args.no_llm
+        )
         print(output)
         print(report.markdown())
         return 0 if report.status != "fail" else 1

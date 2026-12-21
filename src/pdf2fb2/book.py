@@ -73,6 +73,7 @@ class Image:
     image_id: str
     title: str = ""
     sources: list[str] = field(default_factory=list)
+    formula: bool = False  # выключная формула картинкой (в FB2 не пишется)
 
 
 @dataclass

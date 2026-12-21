@@ -10,9 +10,10 @@ from pdf2fb2 import checks
 from pdf2fb2.build import build
 from pdf2fb2.extract import Doc, extract
 from pdf2fb2.fb2 import write
+from pdf2fb2.ocr import ocr_doc, pages_to_ocr
 
 # версия этапа: меняется вместе с логикой — старый кэш тогда не используется
-EXTRACT_VERSION = "6"
+EXTRACT_VERSION = "9"
 
 
 def job_id(pdf: Path) -> str:
@@ -41,6 +42,29 @@ class Job:
         doc.save(cache)
         return doc
 
+    def ocr(self, doc: Doc, client, force: bool = False) -> tuple[Doc, checks.Check]:
+        """Этап 9: распознать сканы и испорченные страницы; IR с распознанным текстом — в кэш."""
+        mode = "vlm" if client is not None else "tess"
+        cache = self.path("ocr", f"ir.v{EXTRACT_VERSION}.{mode}.json")
+        meta = cache.with_suffix(".check.json")
+        if cache.exists() and meta.exists() and not force:
+            c = json.loads(meta.read_text(encoding="utf-8"))
+            return Doc.load(cache), checks.Check(**c)
+        res = ocr_doc(doc, self.pdf, client)
+        if client is None:
+            status, summary = checks.WARN, f"{len(res.pages)} стр. только tesseract (без VLM)"
+        else:
+            ok = res.matched / res.words if res.words else 1.0
+            status = checks.WARN if res.weak_pages or res.errors else checks.OK
+            summary = (
+                f"{len(res.pages)} стр.; слов tesseract подтверждено VLM {ok:.1%};"
+                f" строк только с текстом tesseract {res.tess_only}; ${res.cost:.4f}"
+            )
+        check = checks.Check("распознавание", status, summary, res.errors + res.weak_pages)
+        doc.save(cache)
+        meta.write_text(json.dumps(check.__dict__, ensure_ascii=False), encoding="utf-8")
+        return doc, check
+
 
 def convert(
     pdf: Path, output: Path, work_root: Path, force: bool = False, llm: bool = True
@@ -48,16 +72,25 @@ def convert(
     """PDF -> FB2 + отчёт проверок (`<output>.report.md` рядом и в папке задания)."""
     job = Job(pdf, work_root)
     doc = job.extract(force=force)
+    extra = []
+    from pdf2fb2.llm import BudgetExceeded, Client
+
+    client = Client(job_dir=job.dir) if llm else None
+    if pages_to_ocr(doc):
+        try:
+            doc, ocr_check = job.ocr(doc, client, force=force)
+        except BudgetExceeded as e:
+            doc, ocr_check = job.ocr(doc, None, force=force)
+            ocr_check.summary += f"; VLM не вызван: {e}"
+            ocr_check.status = checks.WARN
+        extra.append(ocr_check)
     built = build(doc, pdf)
     book, stats = built.book, built.stats
     (job.dir / "build").mkdir(exist_ok=True)
     job.path("build", "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
-    extra = []
-    from pdf2fb2.llm import BudgetExceeded, Client
     from pdf2fb2.profile import apply_profile, make_profile
     from pdf2fb2.proofread import proofread
 
-    client = Client(job_dir=job.dir) if llm else None
     if client:
         try:
             prof = make_profile(doc, client)

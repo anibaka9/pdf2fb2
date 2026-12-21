@@ -21,6 +21,7 @@ from pdf2fb2.book import (
     Author,
     Binary,
     Book,
+    Cell,
     Image,
     Inline,
     Note,
@@ -28,6 +29,7 @@ from pdf2fb2.book import (
     Para,
     Section,
     Styled,
+    Table,
     Text,
 )
 from pdf2fb2.checks import words
@@ -46,6 +48,7 @@ class Item:
     level: int = 0  # для heading
     title: list[Para] = field(default_factory=list)  # для heading
     image: Image | None = None
+    table: Table | None = None
     subtitle: bool = False
     # состояние открытого абзаца
     last: Line | None = None
@@ -125,6 +128,12 @@ def build(doc: Doc, pdf_path: Path) -> Built:
         flow = [ln for ln in lines if ln.id not in note_ids]
         figs, fig_lines = _figures(pno, flow, ctx, headings)
         flow = [ln for ln in flow if ln.id not in fig_lines]
+        tabs, tab_lines = _tables(pno, flow, ctx, headings)
+        figs += tabs
+        flow = [ln for ln in flow if ln.id not in tab_lines]
+        forms, form_lines = _formulas(pno, flow, ctx, headings)
+        figs += forms
+        flow = [ln for ln in flow if ln.id not in form_lines]
         if not flow and not figs and doc.pages[pno].images and not doc.pages[pno].scanned:
             figs = [_page_image(pno, ctx)]  # страница-картинка (обложка, вклейка)
         margin = _page_margins(pno, flow, ctx)
@@ -179,7 +188,7 @@ def build(doc: Doc, pdf_path: Path) -> Built:
         notes_title="Примечания" if doc.stats.get("lang") == "ru" else "Notes",
         binaries=ctx.binaries,
     )
-    if ctx.binaries and doc.pages and not by_page.get(0):
+    if ctx.binaries and doc.pages and (not by_page.get(0) or ctx.stats["ocr_cover"]):
         book.cover_id = ctx.binaries[0].id
     return Built(book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses)
 
@@ -757,9 +766,9 @@ def _safe(label: str) -> str:
 # --- рисунки ----------------------------------------------------------------------------
 
 
-def _render(pno: int, rect: pymupdf.Rect, ctx: Ctx) -> str:
+def _render(pno: int, rect: pymupdf.Rect, ctx: Ctx, dpi: int = 150) -> str:
     pg = ctx.pdf[pno]
-    pix = pg.get_pixmap(clip=rect, dpi=150, colorspace=pymupdf.csGRAY)
+    pix = pg.get_pixmap(clip=rect, dpi=dpi, colorspace=pymupdf.csGRAY)
     bid = f"img{len(ctx.binaries) + 1}.png"
     ctx.binaries.append(Binary(bid, "image/png", pix.tobytes("png")))
     return bid
@@ -800,6 +809,11 @@ def _figures(
     for r in (pymupdf.Rect(x) for x in page.images):
         if r.get_area() <= 0.01 * area:
             continue
+        if page.ocr and r.get_area() > 0.5 * area:
+            if pno == 0:  # обложка-скан: картинкой, распознанный текст — её источники
+                rects.append(r)
+                ctx.stats["ocr_cover"] += 1
+            continue  # скан страницы текста: текст распознан, сама картинка — фон
         if background(inside_of(r)):
             ctx.stats["background_images"] += 1
             continue
@@ -824,15 +838,266 @@ def _figures(
                 break
         else:
             merged.append(pymupdf.Rect(r))
+    pad = 0.8 * ctx.body_size
     for r in merged:
-        if background(inside_of(r)):
+        if background(inside_of(r)) and not (page.ocr and pno == 0):
             continue  # слияние накрыло текст — не рисунок
-        inside = [ln.id for ln in inside_of(r)]
+        # подписи осей и точек («y», «O», «x₀») торчат за рамку путей — забрать их
+        for ln in lines:
+            b = pymupdf.Rect(ln.bbox)
+            if ln.id in taken or len(ln.text.strip()) > 8:
+                continue
+            if b.intersects(r + (-pad, -pad, pad, pad)):
+                r.include_rect(b)
+        inside = [ln.id for ln in inside_of(r) if ln.id not in taken]
         taken.update(inside)
         bid = _render(pno, r, ctx)
         ctx.stats["figures"] += 1
         img = Image(bid, sources=inside or [f"img:p{pno}:{round(r.y0)}"])
         out.append((r.y0, Item("image", inside, image=img)))
+    return out, taken
+
+
+# --- таблицы ----------------------------------------------------------------------------
+
+
+def _bands(lines: list[Line]) -> list[list[Line]]:
+    """Строки ячейки по высоте: одна полоса — одна строка текста (соседи по y сливаются)."""
+    out: list[list[Line]] = []
+    for ln in sorted(lines, key=lambda x: (x.bbox[1], x.bbox[0])):
+        if out and ln.bbox[1] < out[-1][-1].bbox[3] - 0.4 * (ln.bbox[3] - ln.bbox[1]):
+            out[-1].append(ln)
+        else:
+            out.append([ln])
+    return out
+
+
+def _split_row(cr: list[list[Line]]) -> list[list[list[Line]]]:
+    """Ряд без внутренних линеек: если у большинства ячеек одинаково K строк по высоте (K > 1),
+    это K рядов — строки раскладываются по полосам опорной ячейки (по наибольшему перекрытию)."""
+    bands = [_bands(c) for c in cr]
+    counts = Counter(len(b) for b in bands if b)
+    if not counts:
+        return [cr]
+    k, n = counts.most_common(1)[0]
+    if k < 2 or n < 2 or n < 0.6 * sum(counts.values()):
+        return [cr]
+    ref = next(b for b in bands if len(b) == k)
+    ys = [(min(ln.bbox[1] for ln in b), max(ln.bbox[3] for ln in b)) for b in ref]
+    out: list[list[list[Line]]] = [[[] for _ in cr] for _ in range(k)]
+    for ci, c in enumerate(cr):
+        for ln in c:
+            ov = [min(y1, ln.bbox[3]) - max(y0, ln.bbox[1]) for y0, y1 in ys]
+            out[max(range(k), key=lambda j: ov[j])][ci].append(ln)
+    return out
+
+
+def _cell_inlines(lines: list[Line], pno: int, ctx: Ctx) -> list[Inline]:
+    out: list[Inline] = []
+    for ln in sorted(lines, key=lambda x: (round(x.bbox[1]), x.bbox[0])):
+        if out:
+            out.append(Text(" "))
+        out += _line_inlines(ln, pno, {}, ctx)  # меток сносок в ячейках не ищем
+    return _merge(out)
+
+
+def _tables(
+    pno: int, lines: list[Line], ctx: Ctx, headings: dict[str, Item]
+) -> tuple[list[tuple[float, Item]], set[str]]:
+    """Таблицы с линейками (найдены на этапе 3, PyMuPDF find_tables) — таблицей FB2. Ряд без
+    внутренних линеек, где у ячеек по нескольку строк, делится на ряды (таблицы booktabs).
+    Не сошлось (строка вне ячеек, длинный текст — врезка в рамке) — оставляем как было."""
+    out: list[tuple[float, Item]] = []
+    taken: set[str] = set()
+    for t in ctx.doc.pages[pno].tables:
+        box = pymupdf.Rect(t["bbox"])
+        inside = [
+            ln
+            for ln in lines
+            if ln.id not in taken
+            and box.contains(pymupdf.Rect(ln.bbox).tl + (1, 1))
+            and box.contains(pymupdf.Rect(ln.bbox).br - (1, 1))
+        ]
+        if not inside or any(ln.id in headings for ln in inside):
+            continue
+        cells: list[list[list[Line]]] = []
+        placed: set[str] = set()
+        for row in t["rows"]:
+            cr: list[list[Line]] = []
+            for cb in row:
+                if cb is None:
+                    cr.append([])
+                    continue
+                r = pymupdf.Rect(cb)
+                got = [
+                    ln
+                    for ln in inside
+                    if ln.id not in placed
+                    and r.contains((pymupdf.Rect(ln.bbox).tl + pymupdf.Rect(ln.bbox).br) / 2)
+                ]
+                placed.update(ln.id for ln in got)
+                cr.append(got)
+            cells.append(cr)
+        if len(placed) != len(inside):
+            ctx.stats["tables_skipped"] += 1
+            continue
+        filled = [c for row in cells for c in row if c]
+        if not filled or statistics.mean(sum(len(ln.text) for ln in c) for c in filled) > 60:
+            ctx.stats["tables_skipped"] += 1
+            continue  # врезка в рамке, а не таблица
+        rows: list[list[Cell]] = []
+        for i, cr in enumerate(cells):
+            for split in _split_row(cr):
+                rows.append([Cell(_cell_inlines(c, pno, ctx), header=i == 0) for c in split])
+        src = [ln.id for ln in sorted(inside, key=lambda x: (x.bbox[1], x.bbox[0]))]
+        taken.update(src)
+        ctx.stats["tables"] += 1
+        out.append((box.y0, Item("table", src, table=Table(rows, src))))
+    return out, taken
+
+
+# --- формулы ----------------------------------------------------------------------------
+
+# шрифты формул TeX (math italic, symbols, extensions: CMMI10, SCBSY10, LMMathItalic…),
+# AMS, Word (Cambria Math), STIX; у Symbol считаем не-маркеры
+_MATH_FONT = re.compile(
+    r"^(?:[A-Z]{6}\+)?(?:\w*?(?:MI|SY|EX)\d+$|MSAM|MSBM|EUFM|EUSM|EUEX|LMMath|STIXMath|"
+    r"STIXGeneral-Italic|CambriaMath|Cambria-Math|Cambria Math|XITSMath|Asana|rsfs|esint|wasy)",
+    re.I,
+)
+_TEXT_WORD = re.compile(r"[^\W\d_]{3,}")
+
+
+def _is_math(s: Span) -> bool:
+    if s.mono or re.search(r"TT|Mono|Courier|Consol", s.font):
+        return False  # CMTTSY10 и подобные — моноширинный код, не формула
+    return bool(_MATH_FONT.match(s.font)) or (s.font.startswith("Symbol") and s.text.strip() != "•")
+
+
+def _math_share(ln: Line) -> float:
+    total = math = 0
+    for s in ln.spans:
+        n = sum(1 for ch in s.text if not ch.isspace())
+        total += n
+        if _is_math(s):
+            math += n
+    return math / total if total else 0.0
+
+
+def _has_ex(ln: Line) -> bool:
+    return any(re.search(r"EX\d+$", s.font) and _is_math(s) and s.text.strip() for s in ln.spans)
+
+
+def _text_words(ln: Line) -> int:
+    """Сколько в строке слов обычного текста (не шрифтом формул) из 3+ букв."""
+    return sum(len(_TEXT_WORD.findall(s.text)) for s in ln.spans if not _is_math(s))
+
+
+def _formulas(
+    pno: int, lines: list[Line], ctx: Ctx, headings: dict[str, Item]
+) -> tuple[list[tuple[float, Item]], set[str]]:
+    """Выключные формулы — картинкой из PDF: FB2 формул не знает, а текстом из PDF они
+    рассыпаются (дроби и индексы — отдельными строками). Формула — строка в основном
+    шрифтами формул без слов обычного текста; к ней прирастают соседние строки без слов
+    (числитель, знаменатель, индексы, номер формулы). Строки становятся источниками картинки."""
+    if ctx.doc.pages[pno].scanned:
+        return [], set()
+
+    def plain(ln: Line) -> bool:
+        return ln.id not in headings and not _is_code(ln)
+
+    def mathish(ln: Line) -> bool:  # прирастает к формуле: без слов
+        return plain(ln) and _text_words(ln) == 0
+
+    def seed(ln: Line) -> bool:  # сама формула; «that is», «или» сбоку — допустимы
+        if not plain(ln):
+            return False
+        share, tw = _math_share(ln), _text_words(ln)
+        return (tw == 0 and (share >= 0.15 or _has_ex(ln))) or (tw <= 2 and share >= 0.4)
+
+    # области «formula» модели разметки — тоже формулы, даже набранные обычным курсивом
+    regions = [pymupdf.Rect(r[:4]) for r in ctx.doc.pages[pno].layout if r[4] == "formula"]
+
+    def in_region(ln: Line) -> bool:
+        b = pymupdf.Rect(ln.bbox)
+        c = (b.tl + b.br) / 2
+        return any(r.contains(c) for r in regions) and plain(ln) and _text_words(ln) <= 3
+
+    seeds = [ln for ln in lines if seed(ln) or in_region(ln)]
+    if not seeds:
+        return [], set()
+    em = ctx.body_size
+    clusters: list[tuple[pymupdf.Rect, list[Line]]] = []
+    for ln in seeds:
+        r = pymupdf.Rect(ln.bbox)
+        for c in clusters:
+            if c[0].y1 + 0.6 * em >= r.y0 and r.y1 + 0.6 * em >= c[0].y0:
+                c[0].include_rect(r)
+                c[1].append(ln)
+                break
+        else:
+            clusters.append((r, [ln]))
+    for r, members in clusters:
+        # прирастить соседей без слов: сверху/снизу вплотную или на той же высоте
+        grown = True
+        while grown:
+            grown = False
+            for ln in lines:
+                if ln in members or not mathish(ln):
+                    continue
+                b = pymupdf.Rect(ln.bbox)
+                same_row = min(r.y1, b.y1) - max(r.y0, b.y0) > 0.3 * b.height
+                near = b.y0 <= r.y1 + 0.35 * em and b.y1 >= r.y0 - 0.35 * em
+                if same_row or (near and b.x0 < r.x1 and b.x1 > r.x0):
+                    r.include_rect(b)
+                    members.append(ln)
+                    grown = True
+    # разросшиеся скопления могли сойтись — слить
+    merged: list[tuple[pymupdf.Rect, list[Line]]] = []
+    for r, members in sorted(clusters, key=lambda c: c[0].y0):
+        for m in merged:
+            if m[0].intersects(r) or {x.id for x in m[1]} & {x.id for x in members}:
+                m[0].include_rect(r)
+                m[1].extend(x for x in members if x not in m[1])
+                break
+        else:
+            merged.append((r, list(members)))
+    out: list[tuple[float, Item]] = []
+    taken: set[str] = set()
+    for r, members in merged:
+        # короткие подписи на той же высоте («whence», «that is», «, exactly as we supposed»)
+        for ln in lines:
+            b = pymupdf.Rect(ln.bbox)
+            if ln in members or ln.id in taken:
+                continue
+            if plain(ln) and _text_words(ln) <= 3 and b.intersects(r):
+                if min(r.y1, b.y1) - max(r.y0, b.y0) > 0.5 * b.height:
+                    r.include_rect(b)
+                    members.append(ln)
+        ids = {ln.id for ln in members}
+        # в прямоугольник попала строка текста — это не выключная формула, оставляем текстом
+        if any(
+            ln.id not in ids and pymupdf.Rect(ln.bbox).intersects(r) and _text_words(ln) > 0
+            for ln in lines
+        ):
+            ctx.stats["formulas_kept_text"] += 1
+            continue
+        if ids & taken:  # слившееся с уже взятой формулой — её строки не повторяем
+            members = [ln for ln in members if ln.id not in taken]
+            ids = {ln.id for ln in members}
+        inside = [
+            ln
+            for ln in lines
+            if ln.id not in ids and ln.id not in taken and pymupdf.Rect(ln.bbox) in r
+        ]
+        members += inside
+        order = sorted(members, key=lambda ln: (ln.bbox[1], ln.bbox[0]))
+        src = [ln.id for ln in order]
+        taken.update(src)
+        clip = r + (-2, -2, 2, 2)
+        bid = _render(pno, clip, ctx, dpi=200)
+        ctx.stats["formulas"] += 1
+        out.append((r.y0, Item("image", src, image=Image(bid, sources=src, formula=True))))
     return out, taken
 
 
@@ -1012,6 +1277,8 @@ def _nest(items: list[Item]) -> list[Section]:
             stack.append((it.level, sec))
         elif it.kind == "image" and it.image is not None:
             stack[-1][1].content.append(it.image)
+        elif it.kind == "table" and it.table is not None:
+            stack[-1][1].content.append(it.table)
         elif it.kind == "para":
             inl = _sanitize_inlines(it.inlines)
             stack[-1][1].content.append(Para(inl, it.sources, subtitle=it.subtitle))

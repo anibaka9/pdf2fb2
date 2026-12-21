@@ -16,7 +16,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from pdf2fb2.book import Book, Inline, Para, Section, Styled, Text
+from pdf2fb2.book import Book, Image, Inline, Para, Section, Styled, Text
 from pdf2fb2.checks import _inline_text
 from pdf2fb2.llm import BudgetExceeded, Client, LLMError
 
@@ -65,6 +65,44 @@ def _pairs(book: Book) -> list[tuple[list, int]]:
     for s in book.sections:
         walk(s)
     return out
+
+
+def _lift_images(book: Book) -> int:
+    """Рисунок, вставший посреди абзаца (абзац перешёл на страницу, где вверху рисунок, или
+    обтекает его), — за конец абзаца: A «…пре-» [рис.] B «образовании…» → A B [рис.].
+    Формулу переносим, только если она разрезала слово: «получаем [формула] где…» — так и надо."""
+    moved = 0
+
+    def walk(s: Section) -> None:
+        nonlocal moved
+        c = s.content
+        i = 0
+        while i < len(c):
+            b = c[i]
+            if isinstance(b, Section):
+                walk(b)
+            elif isinstance(b, Para) and _broken(b):
+                j = i + 1
+                while j < len(c) and isinstance(c[j], Image):
+                    j += 1
+                nxt = c[j] if j < len(c) else None
+                if (
+                    j > i + 1
+                    and isinstance(nxt, Para)
+                    and not nxt.subtitle
+                    and not _is_code(nxt)
+                    and _inline_text(nxt.inlines).lstrip()[:1].islower()
+                ):
+                    imgs = c[i + 1 : j]
+                    cut_word = _inline_text(b.inlines).rstrip().endswith("-")
+                    if cut_word or not any(x.formula for x in imgs):  # type: ignore[union-attr]
+                        c[i + 1 : j + 1] = [nxt, *imgs]
+                        moved += len(imgs)
+            i += 1
+
+    for sec in book.sections:
+        walk(sec)
+    return moved
 
 
 def _merge_paras(a: Para, b: Para) -> Para:
@@ -185,6 +223,7 @@ def _ask(client: Client, prompt: str, res: Result, key: str) -> dict[int, bool]:
 
 def proofread(book: Book, hyphen_guesses: Counter, client: Client | None) -> Result:
     res = Result()
+    res.stats["images_lifted"] += _lift_images(book)
     # 1) склейка абзацев: справа налево, чтобы индексы не съезжали
     pairs = _pairs(book)
     ask: list[tuple[list, int]] = []

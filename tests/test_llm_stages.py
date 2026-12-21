@@ -108,3 +108,29 @@ def test_profile_bad_json(notes_pdf):
 
     prof = make_profile(doc, Broken(None))
     assert prof.title is None and prof.rejected
+
+
+def test_images_lifted_out_of_paragraph():
+    from pdf2fb2.book import Image
+
+    fig, form = Image("f.png", sources=["f"]), Image("m.png", sources=["m"], formula=True)
+    sec = Section(
+        content=[
+            para("the paragraph goes on to the next pa-", "a"),
+            fig,
+            para("ge and ends here.", "b"),
+            para("We get", "c"),
+            form,
+            para("where x is small.", "d"),
+        ]
+    )
+    book = Book(title="t", lang="en", sections=[sec])
+    res = proofread(book, Counter(), None)
+    assert res.stats["images_lifted"] == 1
+    kinds = [type(b).__name__ for b in sec.content]
+    assert kinds == ["Para", "Image", "Para", "Image", "Para"]
+    assert texts(Section(content=[sec.content[0]])) == [
+        "the paragraph goes on to the next page and ends here."
+    ]
+    # формула между «We get» и «where…» стоит на месте
+    assert sec.content[3] is form

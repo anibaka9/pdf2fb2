@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import os
+import threading
 import time
 import tomllib
 import urllib.error
@@ -51,6 +52,9 @@ def load_config(path: Path | None = None) -> dict:
 
 def _expand(p: str) -> Path:
     return Path(os.path.expandvars(os.path.expanduser(p)))
+
+
+_LOCK = threading.Lock()
 
 
 @dataclass
@@ -102,12 +106,13 @@ class Client:
             "completion_tokens": usage.get("completion_tokens"),
             "cost": cost,
         }
-        for path in [self.ledger] + (
-            [self.job_dir / "llm" / "spend.jsonl"] if self.job_dir else []
-        ):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        with _LOCK:  # вызовы идут из нескольких потоков (OCR страниц)
+            for path in [self.ledger] + (
+                [self.job_dir / "llm" / "spend.jsonl"] if self.job_dir else []
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     # --- вызов -------------------------------------------------------------------
 

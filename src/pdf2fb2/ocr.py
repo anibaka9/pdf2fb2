@@ -1,0 +1,270 @@
+"""Этап 9: страницы без текстового слоя (скан) или с испорченным слоем (шрифты без Unicode).
+
+Два независимых распознавания одной страницы:
+
+- **tesseract** (локально, бесплатно) — строки с координатами, но с ошибками (путает латиницу
+  и кириллицу, не знает дореформенной орфографии);
+- **VLM** (qwen через Zen, ~$0.0007/стр.) — точный текст строка в строку, но без координат и
+  без гарантии, что ничего не пропущено и не выдумано.
+
+Строки сопоставляются по порядку и похожести (выравнивание как в diff): строка tesseract
+получает текст VLM, а доля сопоставленных строк — проверка обоих. Строка, которую увидел только
+tesseract, остаётся с его текстом (VLM пропустил); строка только VLM встаёт между соседями
+(tesseract пропустил). Дальше страница идёт по обычному конвейеру, как с текстовым слоем.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import statistics
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from pathlib import Path
+
+import pymupdf
+
+from pdf2fb2.extract import BODY, Doc, Line, Span, analyze
+from pdf2fb2.llm import BudgetExceeded, Client, LLMError
+
+DPI_TESS = 300
+DPI_VLM = 150
+# доля слов tesseract, подтверждённых VLM, ниже которой страница — под подозрение. Порог
+# низкий: tesseract не знает дореформенной орфографии и путает алфавиты, а VLM прав
+WEAK = 0.5
+
+PROMPT = """Перепиши текст страницы дословно, строка в строку: каждая напечатанная строка —
+отдельной строкой ответа, в том же порядке, с переносами слов как в оригинале (дефис в конце
+строки).
+Ничего не пропускай, не исправляй и не добавляй. Сохраняй орфографию оригинала, в том числе
+дореформенную (ѣ, і, ъ, ѳ). Колонтитул и номер страницы тоже перепиши. Без Markdown и пояснений."""
+
+
+@dataclass
+class TLine:
+    """Строка tesseract в координатах страницы PDF (пункты)."""
+
+    bbox: tuple[float, float, float, float]
+    text: str
+
+
+@dataclass
+class OcrResult:
+    pages: list[int] = field(default_factory=list)
+    words: int = 0  # слов tesseract
+    matched: int = 0  # из них подтверждены VLM
+    tess_only: int = 0  # строк, оставшихся с текстом tesseract
+    weak_pages: list[str] = field(default_factory=list)  # «стр. N: 62%»
+    cost: float = 0.0
+    errors: list[str] = field(default_factory=list)
+
+
+# --- какие страницы -----------------------------------------------------------------
+
+
+def pages_to_ocr(doc: Doc) -> list[int]:
+    """Сканы и страницы с испорченным слоем (меньше 60% букв — латиница/кириллица)."""
+    good: dict[int, int] = {}
+    alpha: dict[int, int] = {}
+    for ln in doc.lines:
+        for ch in ln.text:
+            if ch == "\ufffd" or ch.isalpha():
+                alpha[ln.page] = alpha.get(ln.page, 0) + 1
+                lo = ch.lower()
+                if "a" <= lo <= "z" or "а" <= lo <= "я" or lo == "ё":
+                    good[ln.page] = good.get(ln.page, 0) + 1
+    out = []
+    for p in doc.pages:
+        n = alpha.get(p.index, 0)
+        if p.scanned or (n >= 50 and good.get(p.index, 0) / n < 0.6):
+            out.append(p.index)
+    return out
+
+
+# --- tesseract ------------------------------------------------------------------------
+
+
+def tesseract(png: bytes, scale: float, langs: str = "rus+eng") -> list[TLine]:
+    """Строки tesseract (TSV): слова одной строки — (блок, абзац, строка)."""
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}  # страницы и так идут параллельно
+    r = subprocess.run(
+        ["tesseract", "stdin", "stdout", "-l", langs, "--psm", "1", "tsv"],
+        input=png,
+        capture_output=True,
+        env=env,
+        check=True,
+    )
+    words: dict[tuple[str, ...], list[tuple[float, float, float, float, str]]] = {}
+    for row in r.stdout.decode("utf-8", "replace").splitlines()[1:]:
+        c = row.split("\t")
+        if len(c) < 12 or c[0] != "5" or not c[11].strip():
+            continue
+        x, y, w, h = (int(v) * scale for v in c[6:10])
+        words.setdefault((c[1], c[2], c[3], c[4]), []).append((x, y, x + w, y + h, c[11]))
+    out = []
+    for ws in words.values():
+        out.append(
+            TLine(
+                (
+                    round(min(w[0] for w in ws), 1),
+                    round(min(w[1] for w in ws), 1),
+                    round(max(w[2] for w in ws), 1),
+                    round(max(w[3] for w in ws), 1),
+                ),
+                " ".join(w[4] for w in ws),
+            )
+        )
+    return out  # порядок чтения tesseract (блоки, колонки) — не сортировать по высоте
+
+
+# --- сопоставление ----------------------------------------------------------------------
+
+_OLD = str.maketrans({"ѣ": "е", "і": "и", "ѳ": "ф", "ѵ": "и", "ё": "е"})
+# буквы, которые tesseract путает между латиницей и кириллицей
+_LOOK = str.maketrans("aceopxykmthbАВСЕНКМОРТХ", "асеорхукмтнвавсенкмортх")
+
+
+def _key(s: str) -> str:
+    s = s.lower().translate(_OLD).translate(_LOOK)
+    s = re.sub(r"ъ\b", "", s)
+    return re.sub(r"[^\w]", "", s)
+
+
+def _words(s: str) -> list[str]:
+    return s.split()
+
+
+def _fill_runs(owner: list[int | None], counts: list[int]) -> None:
+    """Несопоставленные слова VLM между двумя опорами (строки la и lr) раскладываются по
+    строкам la..lr пропорционально числу слов tesseract в них: иначе строка, где не
+    совпало ни одного слова, осталась бы с текстом tesseract, а её слова VLM ушли бы к
+    соседке — текст задвоился бы."""
+    n = len(owner)
+    j = 0
+    while j < n:
+        if owner[j] is not None:
+            j += 1
+            continue
+        k = j
+        while k < n and owner[k] is None:
+            k += 1
+        la = owner[j - 1] if j > 0 else 0
+        lr = owner[k] if k < n else len(counts) - 1
+        assert la is not None and lr is not None
+        lines = list(range(la, max(la, lr) + 1))
+        weights = [max(1, counts[i]) for i in lines]
+        total = sum(weights)
+        run = k - j
+        acc, li = weights[0], 0
+        for m in range(run):
+            pos = (m + 0.5) / run * total
+            while pos > acc and li < len(lines) - 1:
+                li += 1
+                acc += weights[li]
+            owner[j + m] = lines[li]
+        j = k
+
+
+def merge_lines(pno: int, tess: list[TLine], vlm: list[str] | None) -> tuple[list[Line], dict]:
+    """Строки IR страницы: координаты и разбиение на строки — tesseract, текст — VLM.
+
+    Сопоставление по словам (VLM может склеить строки в абзацы, хоть его и просили строка в
+    строку): общие слова (после нормализации) находит diff, каждое слово VLM уходит в строку
+    своего сопоставленного соседа слева (или справа — в начале). Строка без слов VLM остаётся
+    с текстом tesseract."""
+    st = {"words": 0, "matched": 0, "tess_only": 0}
+    tw: list[tuple[int, str]] = [(i, w) for i, t in enumerate(tess) for w in _words(t.text)]
+    st["words"] = len(tw)
+    texts: list[list[str]] = [[] for _ in tess]
+    if vlm is not None and tess:
+        vw = [w for v in vlm for w in _words(v)]
+        a = [_key(w) or w for _, w in tw]
+        b = [_key(w) or w for w in vw]
+        owner: list[int | None] = [None] * len(vw)
+        for blk in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+            for k in range(blk.size):
+                owner[blk.b + k] = tw[blk.a + k][0]
+                st["matched"] += 1
+        _fill_runs(owner, [len(_words(t.text)) for t in tess])
+        for w, o in zip(vw, owner, strict=True):
+            texts[o].append(w)  # type: ignore[index]
+    out: list[Line] = []
+    h = statistics.median([t.bbox[3] - t.bbox[1] for t in tess] or [12.0])
+    for i, t in enumerate(tess):
+        text = " ".join(texts[i]) if texts[i] else t.text
+        if not texts[i]:
+            st["tess_only"] += 1
+        box = t.bbox
+        # кегль по высоте строки; высота скачет от выносных элементов («у», «Б»), поэтому
+        # строки, близкие к обычной высоте страницы, получают один кегль — иначе каждая
+        # «смена кегля» рвёт абзац
+        hh = box[3] - box[1]
+        size = round(max(4.0, (h if 0.75 * h <= hh <= 1.3 * h else hh) * 0.8), 1)
+        span = Span(text, "OCR", size, 0, box[0], box[2], box[3])
+        out.append(Line(f"p{pno:04d}l{len(out):03d}", pno, 0, box, [span], BODY))
+    return out, st
+
+
+# --- страница и документ ----------------------------------------------------------------
+
+
+def _vlm(png: bytes, client: Client) -> tuple[list[str] | None, float, str | None]:
+    try:
+        r = client.chat("ocr", PROMPT, images=[png])
+    except BudgetExceeded:
+        raise
+    except LLMError as e:
+        return None, 0.0, str(e)
+    lines = [ln.rstrip() for ln in r.text.replace("```", "").splitlines()]
+    return lines, r.cost, None
+
+
+def ocr_page(pdf: pymupdf.Document, pno: int, client: Client | None):
+    pg = pdf[pno]
+    tpng = pg.get_pixmap(dpi=DPI_TESS, colorspace=pymupdf.csGRAY).tobytes("png")
+    tess = tesseract(tpng, 72 / DPI_TESS)
+    vlm, cost, err = (None, 0.0, None)
+    if client is not None:
+        vpng = pg.get_pixmap(dpi=DPI_VLM, colorspace=pymupdf.csGRAY).tobytes("png")
+        vlm, cost, err = _vlm(vpng, client)
+    lines, st = merge_lines(pno, tess, vlm)
+    return pno, lines, st, cost, err
+
+
+def ocr_doc(doc: Doc, pdf_path: Path, client: Client | None, workers: int = 6) -> OcrResult:
+    """Распознать нужные страницы и заменить их строки в IR (на месте); заново `analyze`."""
+    res = OcrResult(pages=pages_to_ocr(doc))
+    if not res.pages:
+        return res
+    pdf = pymupdf.open(pdf_path)
+    new: dict[int, list[Line]] = {}
+
+    def one(pno: int):
+        # у каждого потока свой документ: PyMuPDF не потокобезопасен
+        return ocr_page(pymupdf.open(pdf_path), pno, client)
+
+    with ThreadPoolExecutor(workers) as ex:
+        for pno, lines, st, cost, err in ex.map(one, res.pages):
+            new[pno] = lines
+            res.words += st["words"]
+            res.matched += st["matched"]
+            res.tess_only += st["tess_only"]
+            res.cost += cost
+            if err:
+                res.errors.append(f"стр. {pno + 1}: {err}")
+            if client is not None and st["words"] >= 30 and st["matched"] / st["words"] < WEAK:
+                res.weak_pages.append(f"стр. {pno + 1}: {st['matched'] / st['words']:.0%} слов")
+    pdf.close()
+    doc.lines = [ln for ln in doc.lines if ln.page not in new]
+    for pno in sorted(new):
+        doc.lines += new[pno]
+        page = doc.pages[pno]
+        page.ocr = "vlm" if client is not None else "tesseract"
+        page.chars = sum(len(ln.text.strip()) for ln in new[pno])
+    doc.lines.sort(key=lambda ln: ln.id)
+    for ln in doc.lines:
+        ln.role = BODY
+    analyze(doc)
+    return res

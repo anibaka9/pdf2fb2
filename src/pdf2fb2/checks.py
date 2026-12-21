@@ -128,7 +128,7 @@ def _blocks(kind: str, blocks) -> Iterator[Piece]:
             case EmptyLine():
                 yield Piece("empty", "", b.sources)
             case Image():
-                yield Piece("image", b.title, b.sources)
+                yield Piece("formula" if b.formula else "image", b.title, b.sources)
             case Table():
                 text = " ".join(_inline_text(c.inlines) for row in b.rows for c in row)
                 yield Piece("table", text, b.sources)
@@ -332,7 +332,7 @@ def check_coverage(
     book_words: list[str] = []
     in_images: set[str] = set()
     for p in pieces(book):
-        if p.kind == "image":
+        if p.kind in ("image", "formula"):
             in_images.update(p.sources)  # текст рисунка ушёл в книгу картинкой
         book_words += words(p.text)
     pool: Counter[str] = Counter(book_words)
@@ -507,10 +507,15 @@ def check_shape(book: Book) -> Check:
     """Форма абзацев: полнота ничего не говорит о том, что абзацы собраны. Если строки не
     склеились (две колонки, странная вёрстка), абзацы кончаются посреди предложения или
     переносом «ре-». Код, списки, подписи и короткие строки (< 40 знаков) не считаются."""
+    ps = list(pieces(book))
     paras = [
         p.text.strip()
-        for p in pieces(book)
-        if p.kind == "para" and len(p.text.strip()) >= 40 and not p.text.lstrip().startswith("•")
+        for i, p in enumerate(ps)
+        if p.kind == "para"
+        and len(p.text.strip()) >= 40
+        and not p.text.lstrip().startswith("•")
+        # перед выключной формулой предложение и должно обрываться: «…получаем»
+        and not (i + 1 < len(ps) and ps[i + 1].kind == "formula")
     ]
     if len(paras) < 20:
         return Check("форма абзацев", OK, f"абзацев для оценки мало ({len(paras)})")

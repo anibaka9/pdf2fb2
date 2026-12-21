@@ -127,3 +127,25 @@ def twocol_pdf(tmp_path: Path) -> Path:
     path = tmp_path / "twocol.pdf"
     doc.save(path)
     return path
+
+
+@pytest.fixture
+def scan_text_pdf(tmp_path: Path) -> Path:
+    """Страница-скан с напечатанным текстом: текст отрисован в картинку, текстового слоя нет."""
+    src = pymupdf.open()
+    pg = src.new_page(width=420, height=600)
+    y = 80
+    for t in [
+        "This page was scanned from a printed book and",
+        "has no text layer at all, only the picture of",
+        "the paragraph that must be recognized by OCR.",
+    ]:
+        pg.insert_text((40, y), t, fontsize=14, fontname="tiro")
+        y += 22
+    pix = pg.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+    doc = pymupdf.open()
+    out = doc.new_page(width=420, height=600)
+    out.insert_image(out.rect, pixmap=pix)
+    path = tmp_path / "scan_text.pdf"
+    doc.save(path)
+    return path

@@ -87,10 +87,13 @@ class Page:
     image_cover: float = 0.0  # доля страницы под картинками
     images: list[tuple[float, float, float, float]] = field(default_factory=list)
     figures: list[tuple[float, float, float, float]] = field(default_factory=list)
+    tables: list[dict] = field(default_factory=list)  # {"bbox", "rows": [[ячейка|None]]}
+    layout: list[tuple[float, float, float, float, str]] = field(default_factory=list)
+    ocr: str = ""  # текст страницы распознан: "vlm" или "tesseract" (этап 9)
 
     @property
     def scanned(self) -> bool:
-        return self.chars < 30 and self.image_cover > 0.5
+        return not self.ocr and self.chars < 30 and self.image_cover > 0.5
 
 
 @dataclass
@@ -132,6 +135,7 @@ class Doc:
                         **p,
                         "images": [tuple(b) for b in p["images"]],
                         "figures": [tuple(b) for b in p["figures"]],
+                        "layout": [tuple(b) for b in p.get("layout", [])],
                     }
                 )
                 for p in d["pages"]
@@ -150,54 +154,112 @@ class Doc:
 
 
 def extract(pdf: Path) -> Doc:
-    """Открыть PDF и собрать IR; роли и статистику проставляет `analyze`."""
+    """Открыть PDF и собрать IR; роли и статистику проставляет `analyze`. Разметка страниц
+    моделью PyMuPDF (ONNX) сама занимает все ядра — страницы идут по очереди."""
     doc = pymupdf.open(pdf)
     pages: list[Page] = []
     lines: list[Line] = []
     for pno, pg in enumerate(doc):
-        area = pg.rect.width * pg.rect.height or 1.0
-        info = Page(
-            pno, round(pg.rect.width, 2), round(pg.rect.height, 2), label=pg.get_label() or ""
-        )
-        d = pg.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)
-        covered = 0.0
-        n = 0
-        for im in pg.get_image_info():
-            r = pymupdf.Rect(im["bbox"]) & pg.rect
-            if not r.is_empty:
-                info.images.append(_r(r))
-                covered += r.width * r.height
-        for bno, b in enumerate(d["blocks"]):
-            if b["type"] != 0:
-                continue
-            for ln in b["lines"]:
-                spans = [
-                    Span(
-                        s["text"],
-                        s["font"],
-                        round(s["size"], 2),
-                        s["flags"],
-                        round(s["bbox"][0], 1),
-                        round(s["bbox"][2], 1),
-                        round(s["bbox"][3], 1),
-                    )
-                    for s in ln["spans"]
-                    if s["text"]
-                ]
-                if not spans:
-                    continue
-                line = Line(f"p{pno:04d}l{n:03d}", pno, bno, _r(ln["bbox"]), spans)
-                n += 1
-                info.chars += len(line.text.strip())
-                lines.append(line)
-        info.image_cover = round(min(1.0, covered / area), 3)
-        info.figures = [_r(r) for r in _figure_regions(pg)]
+        info, lns = _page(pg, pno)
         pages.append(info)
+        lines += lns
     toc = [
         TocEntry(lvl, title.strip(), page - 1) for lvl, title, page, *_ in doc.get_toc(simple=False)
     ]
     out = Doc(str(pdf), pages, lines, toc, dict(doc.metadata or {}))
     analyze(out)
+    return out
+
+
+def _page(pg: pymupdf.Page, pno: int) -> tuple[Page, list[Line]]:
+    area = pg.rect.width * pg.rect.height or 1.0
+    info = Page(pno, round(pg.rect.width, 2), round(pg.rect.height, 2), label=pg.get_label() or "")
+    d = pg.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)
+    covered = 0.0
+    n = 0
+    lines: list[Line] = []
+    for im in pg.get_image_info():
+        r = pymupdf.Rect(im["bbox"]) & pg.rect
+        if not r.is_empty:
+            info.images.append(_r(r))
+            covered += r.width * r.height
+    for bno, b in enumerate(d["blocks"]):
+        if b["type"] != 0:
+            continue
+        for ln in b["lines"]:
+            spans = [
+                Span(
+                    s["text"],
+                    s["font"],
+                    round(s["size"], 2),
+                    s["flags"],
+                    round(s["bbox"][0], 1),
+                    round(s["bbox"][2], 1),
+                    round(s["bbox"][3], 1),
+                )
+                for s in ln["spans"]
+                if s["text"]
+            ]
+            if not spans:
+                continue
+            line = Line(f"p{pno:04d}l{n:03d}", pno, bno, _r(ln["bbox"]), spans)
+            n += 1
+            info.chars += len(line.text.strip())
+            lines.append(line)
+    info.image_cover = round(min(1.0, covered / area), 3)
+    info.figures = [_r(r) for r in _figure_regions(pg)]
+    if info.chars >= 30:
+        info.layout = _layout(pg)
+        info.tables = _table_grids(pg)  # find_tables берёт разметку, уже посчитанную выше
+    return info, lines
+
+
+def _layout(pg: pymupdf.Page) -> list[tuple[float, float, float, float, str]]:
+    """Области страницы по модели разметки PyMuPDF (pymupdf-layout, ONNX на CPU): text, title,
+    section-header, formula, table, picture, caption, footnote, list-item, page-header…
+    Модель только размечает области — текст по-прежнему берём из текстового слоя."""
+    try:
+        # «сырая» форма: её же переиспользует find_tables(union=True) — модель идёт один раз
+        pg.get_layout(return_raw=True)
+        raw = pg.layout_information or []
+    except Exception:  # noqa: BLE001 — нет модели или битая страница: работаем без разметки
+        return []
+    return [
+        (*_r(g["group_bbox"]), str(g["class_name"]))  # type: ignore[misc]
+        for g in raw
+        if isinstance(g, dict) and g.get("group_bbox") and g.get("class_name")
+    ]
+
+
+def _table_grids(pg: pymupdf.Page) -> list[dict]:
+    """Таблицы: PyMuPDF find_tables в режиме union (области модели разметки + линейки) —
+    находит и таблицы без вертикальных линеек (booktabs). Если полная сетка линеек накрывает
+    таблицу модели, берём её: рамка модели бывает обрезана, а линейки — точные. Сетки линеек
+    вне таблиц модели не берём: это рамки врезок и кода."""
+    try:
+        if not pg.get_drawings():
+            return []
+        found = pg.find_tables(union=True).tables
+        ruled = pg.find_tables(use_layout=False).tables
+    except Exception:  # noqa: BLE001 — битые пути
+        return []
+    out = []
+    for t in found:
+        box = pymupdf.Rect(t.bbox)
+        for r in ruled:
+            rb = pymupdf.Rect(r.bbox)
+            if (rb + (-3, -3, 3, 3)).contains(box) and r.col_count >= t.col_count:
+                t = r
+                break
+        if t.col_count >= 2:
+            out.append(
+                {
+                    "bbox": _r(t.bbox),
+                    "rows": [
+                        [_r(c) if c is not None else None for c in row.cells] for row in t.rows
+                    ],
+                }
+            )
     return out
 
 

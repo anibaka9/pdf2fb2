@@ -27,3 +27,9 @@ json = true
 [stages.vision]  # страница картинкой: формулы, таблицы, сомнительные места
 model = "qwen3.8-flash"
 max_tokens = 8000
+
+[stages.ocr]  # скан/испорченный слой: страница картинкой -> текст строка в строку
+model = "qwen3.8-flash"
+max_tokens = 8000
+reasoning_effort = "none"
+timeout = 180

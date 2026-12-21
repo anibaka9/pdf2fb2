@@ -1,0 +1,320 @@
+"""Сборка FB2 из модели книги и проверка по официальной схеме FictionBook 2.0."""
+
+from __future__ import annotations
+
+import base64
+import re
+import uuid
+from datetime import date
+from functools import cache
+from importlib import resources
+from pathlib import Path
+
+from lxml import etree
+
+from pdf2fb2 import __version__
+from pdf2fb2.book import (
+    Author,
+    Block,
+    Book,
+    Cell,
+    Cite,
+    EmptyLine,
+    Epigraph,
+    Image,
+    Inline,
+    InlineImage,
+    Link,
+    NoteRef,
+    Para,
+    Poem,
+    Section,
+    Styled,
+    Table,
+    Text,
+)
+
+FB = "http://www.gribuser.ru/xml/fictionbook/2.0"
+XLINK = "http://www.w3.org/1999/xlink"
+NSMAP = {None: FB, "l": XLINK}
+HREF = f"{{{XLINK}}}href"
+
+# Символы, запрещённые в XML 1.0 (управляющие, кроме табуляции и переводов строки).
+_BAD_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _e(parent: etree._Element | None, tag: str, text: str | None = None, **attrs: str):
+    el = (
+        etree.Element(f"{{{FB}}}{tag}")
+        if parent is None
+        else etree.SubElement(parent, f"{{{FB}}}{tag}")
+    )
+    for k, v in attrs.items():
+        el.set(k, v)
+    if text:
+        el.text = _clean(text)
+    return el
+
+
+def _clean(s: str) -> str:
+    return _BAD_XML.sub("", s)
+
+
+# --- строчные ----------------------------------------------------------------
+
+
+def _append_text(el: etree._Element, s: str) -> None:
+    s = _clean(s)
+    if not s:
+        return
+    if len(el):
+        last = el[-1]
+        last.tail = (last.tail or "") + s
+    else:
+        el.text = (el.text or "") + s
+
+
+def _inlines(el: etree._Element, inlines: list[Inline]) -> None:
+    for x in inlines:
+        match x:
+            case Text(text=t):
+                _append_text(el, t)
+            case Styled(style=s, children=c):
+                _inlines(_e(el, s), c)
+            case NoteRef(note_id=nid, label=label):
+                a = _e(el, "a", label, type="note")
+                a.set(HREF, f"#{nid}")
+            case Link(href=h, children=c):
+                a = _e(el, "a")
+                a.set(HREF, h)
+                _inlines(a, c)
+            case InlineImage(image_id=iid, alt=alt):
+                img = _e(el, "image")
+                img.set(HREF, f"#{iid}")
+                if alt:
+                    img.set("alt", alt)
+
+
+def _p(parent: etree._Element, p: Para, tag: str | None = None) -> None:
+    _inlines(_e(parent, tag or ("subtitle" if p.subtitle else "p")), p.inlines)
+
+
+# --- блоки -------------------------------------------------------------------
+
+
+def _title(parent: etree._Element, paras: list[Para]) -> None:
+    if paras:
+        t = _e(parent, "title")
+        for p in paras:
+            _p(t, p, "p")
+
+
+def _cell(tr: etree._Element, c: Cell) -> None:
+    td = _e(tr, "th" if c.header else "td")
+    if c.colspan > 1:
+        td.set("colspan", str(c.colspan))
+    if c.rowspan > 1:
+        td.set("rowspan", str(c.rowspan))
+    _inlines(td, c.inlines)
+
+
+def _poem(parent: etree._Element, poem: Poem) -> None:
+    el = _e(parent, "poem")
+    _title(el, poem.title)
+    for stanza in poem.stanzas:
+        st = _e(el, "stanza")
+        for line in stanza:
+            _p(st, line, "v")
+
+
+def _block(parent: etree._Element, b: Block) -> None:
+    match b:
+        case Para():
+            _p(parent, b)
+        case EmptyLine():
+            _e(parent, "empty-line")
+        case Image(image_id=iid, title=t):
+            img = _e(parent, "image")
+            img.set(HREF, f"#{iid}")
+            if t:
+                img.set("title", t)
+        case Table(rows=rows):
+            tbl = _e(parent, "table")
+            for row in rows:
+                tr = _e(tbl, "tr")
+                for c in row:
+                    _cell(tr, c)
+        case Cite(paras=paras, author=author):
+            el = _e(parent, "cite")
+            for p in paras:
+                _p(el, p)
+            if not paras:
+                _e(el, "empty-line")
+            for p in author:
+                _p(el, p, "text-author")
+        case Poem():
+            _poem(parent, b)
+        case _:
+            raise TypeError(f"неизвестный блок: {type(b).__name__}")
+
+
+def _epigraph(parent: etree._Element, ep: Epigraph) -> None:
+    el = _e(parent, "epigraph")
+    for p in ep.paras:
+        _p(el, p, "p")
+    for p in ep.author:
+        _p(el, p, "text-author")
+
+
+def normalize_section(s: Section) -> Section:
+    """FB2 не позволяет смешивать в секции абзацы и подсекции: отрезки абзацев между
+    подсекциями заворачиваются в секции без заголовка. Порядок и содержимое не меняются."""
+    if not any(isinstance(c, Section) for c in s.content):
+        return s
+    if all(isinstance(c, Section) for c in s.content):
+        return Section(
+            s.title,
+            s.epigraphs,
+            [normalize_section(c) for c in s.content],
+            s.id,  # type: ignore[arg-type]
+        )
+    out: list[Block | Section] = []
+    run: list[Block | Section] = []
+    for c in s.content:
+        if isinstance(c, Section):
+            if run:
+                out.append(Section(content=run))
+                run = []
+            out.append(normalize_section(c))
+        else:
+            run.append(c)
+    if run:
+        out.append(Section(content=run))
+    return Section(s.title, s.epigraphs, out, s.id)
+
+
+def _section(parent: etree._Element, s: Section) -> None:
+    s = normalize_section(s)
+    el = _e(parent, "section")
+    if s.id:
+        el.set("id", s.id)
+    _title(el, s.title)
+    for ep in s.epigraphs:
+        _epigraph(el, ep)
+    content = list(s.content)
+    # Картинка не может открывать содержимое секции, но есть отдельное место под неё.
+    if content and isinstance(content[0], Image):
+        _block(el, content.pop(0))
+    if not content:
+        if len(el) or s.id:  # секция с заголовком/картинкой обязана иметь содержимое
+            _e(el, "empty-line")
+        return
+    for c in content:
+        if isinstance(c, Section):
+            _section(el, c)
+        else:
+            _block(el, c)
+
+
+# --- документ ----------------------------------------------------------------
+
+
+def _author(parent: etree._Element, a) -> None:
+    el = _e(parent, "author")
+    if a.first_name and a.last_name:
+        _e(el, "first-name", a.first_name)
+        if a.middle_name:
+            _e(el, "middle-name", a.middle_name)
+        _e(el, "last-name", a.last_name)
+        if a.nickname:
+            _e(el, "nickname", a.nickname)
+    else:
+        name = a.nickname or " ".join(x for x in (a.first_name, a.last_name) if x)
+        _e(el, "nickname", name or "Неизвестный автор")
+
+
+def build(book: Book) -> etree._ElementTree:
+    root = etree.Element(f"{{{FB}}}FictionBook", nsmap=NSMAP)
+    desc = _e(root, "description")
+
+    ti = _e(desc, "title-info")
+    for g in book.genres or ["nonfiction"]:
+        _e(ti, "genre", g)
+    for a in book.authors:
+        _author(ti, a)
+    _e(ti, "book-title", book.title)
+    if book.annotation:
+        ann = _e(ti, "annotation")
+        for p in book.annotation:
+            _p(ann, p, "p")
+    if book.date:
+        _e(ti, "date", book.date)
+    if book.cover_id:
+        img = _e(_e(ti, "coverpage"), "image")
+        img.set(HREF, f"#{book.cover_id}")
+    _e(ti, "lang", book.lang)
+
+    di = _e(desc, "document-info")
+    _author(di, Author(nickname="pdf2fb2"))
+    _e(di, "program-used", f"pdf2fb2 {__version__}")
+    today = date.today().isoformat()
+    _e(di, "date", today, value=today)
+    if book.src_url:
+        _e(di, "src-url", book.src_url)
+    _e(di, "id", str(uuid.uuid4()))
+    _e(di, "version", "1.0")
+
+    body = _e(root, "body")
+    sections = book.sections or [Section(content=[EmptyLine()])]
+    for s in sections:
+        _section(body, s)
+
+    if book.notes:
+        nb = _e(root, "body", name="notes")
+        _title(nb, [Para([Text(book.notes_title)])])
+        for n in book.notes:
+            ns = _e(nb, "section", id=n.id)
+            _title(ns, [Para([Text(n.label)])])
+            if not n.content:
+                _e(ns, "empty-line")
+            for b in n.content:
+                _block(ns, b)
+
+    for b in book.binaries:
+        bin_el = _e(root, "binary", id=b.id)
+        bin_el.set("content-type", b.content_type)
+        bin_el.text = base64.b64encode(b.data).decode("ascii")
+
+    return etree.ElementTree(root)
+
+
+def write(book: Book, path: Path) -> etree._ElementTree:
+    tree = build(book)
+    path.write_bytes(
+        etree.tostring(tree, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    )
+    return tree
+
+
+# --- проверка ----------------------------------------------------------------
+
+
+@cache
+def _schema() -> etree.XMLSchema:
+    xsd = resources.files("pdf2fb2") / "schema" / "FictionBook.xsd"
+    with resources.as_file(xsd) as p:
+        return etree.XMLSchema(etree.parse(str(p)))
+
+
+def validate(doc: etree._ElementTree | Path) -> list[str]:
+    """Ошибки по XSD FictionBook 2.0 и по ссылкам; пустой список — файл корректен."""
+    tree = etree.parse(str(doc)) if isinstance(doc, Path) else doc
+    schema = _schema()
+    errors = (
+        [f"{e.line}: {e.message}" for e in schema.error_log] if not schema.validate(tree) else []
+    )
+    ids = set(tree.xpath("//@id"))
+    for href in tree.xpath("//@l:href", namespaces={"l": XLINK}):
+        if href.startswith("#") and href[1:] not in ids:
+            errors.append(f"ссылка на несуществующий id: {href}")
+    return errors

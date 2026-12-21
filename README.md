@@ -32,6 +32,6 @@
    sudo install -m 600 /home/anibaka/.config/pdf2fb2/opencode.key /srv/pdf2fb2/secrets/opencode.key
    ```
 2. На Маке: `./deploy` в этом репозитории (собирает образ на сервере), затем `./deploy proxy` в `homeserver` (маршрут `/pdf2fb2/`).
-3. Kuma: монитор HTTP на `http://pdf2fb2:8000/healthz`.
+3. Kuma: монитор HTTP на `http://caddy/pdf2fb2/healthz` (как в `homeserver/kuma/README.md`).
 
 Дальше — только `./deploy` из этого репозитория. Что выложено: `docker --context home inspect -f '{{index .Config.Labels "deploy.rev"}}' pdf2fb2`.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import re
 import uuid
+from contextvars import ContextVar
 from datetime import date
 from functools import cache
 from importlib import resources
@@ -60,6 +61,28 @@ def _clean(s: str) -> str:
     return _BAD_XML.sub("", s)
 
 
+# Якоря страниц PDF: первый элемент, начатый на странице N, получает id="page-N" (с единицы,
+# как в отчёте). По ним просмотр в браузере ведёт из отчёта на место в книге. Страница без
+# своего якоря — продолжение абзаца с прошлой страницы: ссылка идёт на ближайший якорь до неё.
+_pages: ContextVar[set[int] | None] = ContextVar("_pages", default=None)
+_PAGE_SRC = re.compile(r"p(\d+)")
+
+
+def page_anchor(page: int) -> str:
+    """id якоря страницы `page` (с нуля, как в IR)."""
+    return f"page-{page + 1}"
+
+
+def _mark(el: etree._Element, sources: list[str]) -> None:
+    seen = _pages.get()
+    if seen is None or not sources or el.get("id"):
+        return
+    m = _PAGE_SRC.search(sources[0])
+    if m and (page := int(m[1])) not in seen:
+        seen.add(page)
+        el.set("id", page_anchor(page))
+
+
 # --- строчные ----------------------------------------------------------------
 
 
@@ -96,7 +119,9 @@ def _inlines(el: etree._Element, inlines: list[Inline]) -> None:
 
 
 def _p(parent: etree._Element, p: Para, tag: str | None = None) -> None:
-    _inlines(_e(parent, tag or ("subtitle" if p.subtitle else "p")), p.inlines)
+    el = _e(parent, tag or ("subtitle" if p.subtitle else "p"))
+    _mark(el, p.sources)
+    _inlines(el, p.inlines)
 
 
 # --- блоки -------------------------------------------------------------------
@@ -120,6 +145,7 @@ def _cell(tr: etree._Element, c: Cell) -> None:
 
 def _poem(parent: etree._Element, poem: Poem) -> None:
     el = _e(parent, "poem")
+    _mark(el, poem.sources)
     _title(el, poem.title)
     for stanza in poem.stanzas:
         st = _e(el, "stanza")
@@ -138,14 +164,17 @@ def _block(parent: etree._Element, b: Block) -> None:
             img.set(HREF, f"#{iid}")
             if t:
                 img.set("title", t)
+            _mark(img, b.sources)
         case Table(rows=rows):
             tbl = _e(parent, "table")
+            _mark(tbl, b.sources)
             for row in rows:
                 tr = _e(tbl, "tr")
                 for c in row:
                     _cell(tr, c)
         case Cite(paras=paras, author=author):
             el = _e(parent, "cite")
+            _mark(el, b.sources)
             for p in paras:
                 _p(el, p)
             if not paras:
@@ -243,6 +272,14 @@ def _author(parent: etree._Element, a) -> None:
 
 
 def build(book: Book) -> etree._ElementTree:
+    token = _pages.set(set())
+    try:
+        return _build(book)
+    finally:
+        _pages.reset(token)
+
+
+def _build(book: Book) -> etree._ElementTree:
     root = etree.Element(f"{{{FB}}}FictionBook", nsmap=NSMAP)
     desc = _e(root, "description")
 

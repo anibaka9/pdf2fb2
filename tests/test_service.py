@@ -40,6 +40,21 @@ def test_upload_convert_download(tmp_path, notes_pdf):
         assert "Отчёт проверок" in report
         page = urllib.request.urlopen(base + "/").read().decode()
         assert f"books/{job['id']}.fb2" in page
+        assert f"books/{job['id']}/read" in page
+        # просмотр в браузере и отчёт со ссылками на место в книге
+        read = urllib.request.urlopen(f"{base}/books/{job['id']}/read").read().decode()
+        assert "Chapter One" in read and 'id="page-1"' in read
+        rep_html = urllib.request.urlopen(f"{base}/books/{job['id']}/report").read().decode()
+        assert "Отчёт проверок" in rep_html and 'href="read"' in rep_html
+        # редирект на FB2 и чужие пути
+        assert urllib.request.urlopen(f"{base}/books/{job['id']}/fb2").read() == fb2
+        for bad_path in (f"/books/{job['id']}/img/..", f"/books/{job['id']}/img/nope.png",
+                         "/books/0123456789abcdef/read"):  # fmt: skip
+            try:
+                urllib.request.urlopen(base + bad_path)
+                raise AssertionError(f"ожидали 404: {bad_path}")
+            except urllib.error.HTTPError as e:
+                assert e.code == 404
         opds = etree.fromstring(urllib.request.urlopen(base + "/opds").read())
         links = opds.findall(".//{http://www.w3.org/2005/Atom}link[@type='application/fb2+xml']")
         assert [ln.get("href") for ln in links] == [f"books/{job['id']}.fb2"]

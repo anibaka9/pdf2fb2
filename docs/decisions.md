@@ -27,3 +27,9 @@
 ## 2026-12-21 — генератор FB2 свой, схема в пакете
 
 Генератор на lxml по модели `book.py`; официальная XSD FictionBook 2.0 (gribuser/fb2, BSD-2) лежит в `src/pdf2fb2/schema`, проверка `fb2.validate` — XSD плюс целостность внутренних ссылок. FB2 не допускает в одной секции абзацы и подсекции вперемешку: такие отрезки заворачиваются в секции без заголовка (`normalize_section`), порядок и текст не меняются. Управляющие символы из PDF вырезаются при записи.
+
+## 2026-12-21 — ключ Zen проверен
+
+Ключ сервисного аккаунта работает на `https://opencode.ai/inference/openai/v1/chat/completions` (и на `https://opencode.ai/zen/v1/...`), `usage.opencode.billing_source = "balance"`, в ответе есть `usage.cost` — по нему считаем стоимость книги. deepseek-v4.1-flash по умолчанию рассуждает (`reasoning_content`): для вычитки задавать бюджет токенов с запасом или отключать рассуждения.
+
+Работа Claude над проектом — через Remote Control `rc-pdf2fb2` (служба из `~/programming/homeserver/systemd/user/`, установлена 2026-12-21).

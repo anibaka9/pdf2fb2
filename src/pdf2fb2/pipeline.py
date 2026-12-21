@@ -13,7 +13,7 @@ from pdf2fb2.fb2 import write
 from pdf2fb2.ocr import finish, ocr_doc, pages_to_ocr
 
 # версия этапа: меняется вместе с логикой — старый кэш тогда не используется
-EXTRACT_VERSION = "9"
+EXTRACT_VERSION = "10"
 
 
 def job_id(pdf: Path) -> str:

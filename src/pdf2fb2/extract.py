@@ -22,7 +22,8 @@ BODY = "body"
 HEADER = "header"  # колонтитул
 PAGENUM = "pagenum"  # номер страницы
 BLANK = "blank"  # строка из одних пробелов
-DROPPED = frozenset({HEADER, PAGENUM, BLANK})
+NOTICE = "notice"  # служебная страница оцифровщика (уведомление Google Books)
+DROPPED = frozenset({HEADER, PAGENUM, BLANK, NOTICE})
 
 # флаги span в PyMuPDF
 F_SUPER, F_ITALIC, F_SERIF, F_MONO, F_BOLD = 1, 2, 4, 8, 16
@@ -166,9 +167,26 @@ def extract(pdf: Path) -> Doc:
     toc = [
         TocEntry(lvl, title.strip(), page - 1) for lvl, title, page, *_ in doc.get_toc(simple=False)
     ]
-    out = Doc(str(pdf), pages, lines, toc, dict(doc.metadata or {}))
+    meta = {k: _fix_meta(v) if isinstance(v, str) else v for k, v in (doc.metadata or {}).items()}
+    out = Doc(str(pdf), pages, lines, toc, meta)
     analyze(out)
     return out
+
+
+def _readable(s: str) -> float:
+    """Доля знаков из ожидаемых письменностей: латиница, кириллица, цифры, пунктуация."""
+    ok = sum(c.isascii() or "\u00a0" <= c <= "\u04ff" or "\u2010" <= c <= "\u206f" for c in s)
+    return ok / len(s) if s else 1.0
+
+
+def _fix_meta(s: str) -> str:
+    """Метаданные старых PDF бывают в UTF-16 с перепутанным порядком байт («ᜄ〄䔄…» вместо
+    «Захарова»): переставляем байты, если так получается читаемый текст."""
+    if _readable(s) >= 0.5:
+        return s
+    swapped = "".join(chr((ord(c) & 0xFF) << 8 | ord(c) >> 8) if ord(c) < 0x10000 else c for c in s)
+    swapped = swapped.replace("\x00", "").strip()
+    return swapped if _readable(swapped) >= 0.9 else s
 
 
 def _page(pg: pymupdf.Page, pno: int) -> tuple[Page, list[Line]]:
@@ -345,10 +363,28 @@ def analyze(doc: Doc) -> None:
         if not ln.text.strip():
             ln.role = BLANK
     _mark_running(doc, by_page)
+    _mark_notice(doc, by_page)
     # служебные закладки Word/InDesign и закладки без страницы назначения — не навигация
     doc.toc = [t for t in doc.toc if not _JUNK_TOC.search(t.title) and t.title and t.page >= 0]
     doc.toc = _drop_stray_duplicates(doc.toc)
     doc.stats = _stats(doc)
+
+
+_GOOGLE_NOTICE = re.compile(
+    r"digital copy of a book that was preserved for generations|"
+    r"цифровая копия книги, хранящейся для потомков",
+    re.I,
+)
+
+
+def _mark_notice(doc: Doc, by_page: dict[int, list[Line]]) -> None:
+    """Уведомление Google Books (первые страницы сканов из Google/Internet Archive) — не текст
+    книги: выбрасываем страницу целиком, иначе оно открывает книгу и заслоняет титул."""
+    for pno in sorted(by_page)[:3]:
+        body = [ln for ln in by_page[pno] if ln.role == BODY]
+        if body and _GOOGLE_NOTICE.search(" ".join(ln.text for ln in body)):
+            for ln in body:
+                ln.role = NOTICE
 
 
 def _drop_stray_duplicates(toc: list[TocEntry]) -> list[TocEntry]:

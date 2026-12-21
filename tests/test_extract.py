@@ -47,3 +47,31 @@ def test_ids_unique_and_cache_roundtrip(book_pdf, tmp_path):
 
 def test_norm_key():
     assert norm_key("  Глава 12.  Итоги ") == norm_key("глава 3. итоги")
+
+
+def test_fix_meta_swapped_utf16():
+    from pdf2fb2.extract import _fix_meta
+
+    garbled = "".join(chr((ord(c) & 0xFF) << 8 | ord(c) >> 8) for c in "Е.Б. Захарова")
+    assert _fix_meta(garbled) == "Е.Б. Захарова"
+    assert _fix_meta("Attention Is All You Need") == "Attention Is All You Need"
+    assert _fix_meta("Граф П. Д. Киселёв") == "Граф П. Д. Киселёв"
+
+
+def test_google_notice_page_dropped(tmp_path):
+    import pymupdf
+
+    from pdf2fb2.extract import NOTICE
+
+    pdf = pymupdf.open()
+    pg = pdf.new_page()
+    pg.insert_text((72, 72), "This is a digital copy of a book that was preserved for generations")
+    pg.insert_text((72, 90), "on library shelves before it was carefully scanned by Google.")
+    pg = pdf.new_page()
+    pg.insert_text((72, 72), "Chapter one. The real text of the book starts here.")
+    path = tmp_path / "g.pdf"
+    pdf.save(path)
+    doc = extract(path)
+    roles = {ln.text.strip()[:7]: ln.role for ln in doc.lines if ln.text.strip()}
+    assert roles["This is"] == NOTICE and roles["on libr"] == NOTICE
+    assert roles["Chapter"] == BODY

@@ -105,3 +105,21 @@ def test_hyphenation_not_greedy():
     ids = [ln.id for ln in doc.lines]
     book = Book("t", "ru", sections=[Section(content=[para("это не-возможно, но возможно", *ids)])])
     assert checks.run(doc, book).metrics["coverage"] == 1.0
+
+
+def test_report_explains_every_check(book_pdf):
+    """Каждая проверка отчёта — с пояснением; в конце — чего отчёт не проверяет."""
+    import re
+    from pathlib import Path
+
+    doc = extract(book_pdf)
+    r = checks.run(doc, naive_book(doc), extra_dropped={doc.lines[0].id: "x"})
+    md = r.markdown()
+    for c in r.checks:
+        assert c.name in checks.EXPLAIN, c.name
+        assert checks.EXPLAIN[c.name] in md
+    assert "## Чего отчёт не проверяет" in md and "Порядок чтения" in md
+    # проверки, которые добавляют этапы конвейера, тоже объяснены
+    src = (Path(checks.__file__).parent / "pipeline.py").read_text(encoding="utf-8")
+    for name in re.findall(r'checks\.Check\(\s*"([^"]+)"', src):
+        assert name in checks.EXPLAIN, name

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 from pdf2fb2.book import Book, Image, Inline, Para, Section, Styled, Text
 from pdf2fb2.checks import _inline_text
+from pdf2fb2.extract import Tick
 from pdf2fb2.llm import BudgetExceeded, Client, LLMError
 
 BATCH = 60  # вопросов в одном вызове
@@ -221,7 +222,9 @@ def _ask(client: Client, prompt: str, res: Result, key: str) -> dict[int, bool]:
         return {}
 
 
-def proofread(book: Book, hyphen_guesses: Counter, client: Client | None) -> Result:
+def proofread(
+    book: Book, hyphen_guesses: Counter, client: Client | None, progress: Tick | None = None
+) -> Result:
     res = Result()
     res.stats["images_lifted"] += _lift_images(book)
     # 1) склейка абзацев: справа налево, чтобы индексы не съезжали
@@ -233,6 +236,17 @@ def proofread(book: Book, hyphen_guesses: Counter, client: Client | None) -> Res
             res.stats["merge_auto"] += 1
         else:
             ask.append((c, i))
+    pairs_h = sorted(hyphen_guesses)
+    # прогресс — по вызовам модели: пачки вопросов о склейке, затем о переносах
+    calls = 0
+    total = (-(-len(ask) // BATCH) + -(-len(pairs_h) // (BATCH * 2))) if client else 0
+
+    def tick() -> None:
+        nonlocal calls
+        calls += 1
+        if progress:
+            progress(calls, total)
+
     decide: dict[int, bool] = {}
     if client is not None and ask:
         for start in range(0, len(ask), BATCH):
@@ -243,6 +257,7 @@ def proofread(book: Book, hyphen_guesses: Counter, client: Client | None) -> Res
                 for k, (c, i) in enumerate(chunk)
             )
             decide.update(_ask(client, PROMPT_MERGE.format(items=items), res, "merge"))
+            tick()
     todo = [(c, i) for c, i in pairs if _inline_text(c[i + 1].inlines).lstrip()[:1].islower()]
     for k, (c, i) in enumerate(ask):
         if decide.get(k):
@@ -261,13 +276,13 @@ def proofread(book: Book, hyphen_guesses: Counter, client: Client | None) -> Res
             c[i : i + 2] = [_merge_paras(c[i], c[i + 1])]
 
     # 2) переносы наугад
-    pairs_h = sorted(hyphen_guesses)
     if client is not None and pairs_h:
         lang = book.lang
         for start in range(0, len(pairs_h), BATCH * 2):
             chunk = pairs_h[start : start + BATCH * 2]
             items = "\n".join(f"{start + k}: «{a}-» + «{b}»" for k, (a, b) in enumerate(chunk))
             ans = _ask(client, PROMPT_HYPHEN.format(lang=lang, items=items), res, "hyphen")
+            tick()
             for k, (a, b) in enumerate(chunk):
                 if ans.get(start + k):
                     n = _replace_word(book, a + b, f"{a}-{b}")

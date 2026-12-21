@@ -4,16 +4,38 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 from pdf2fb2 import checks
 from pdf2fb2.build import build
-from pdf2fb2.extract import Doc, extract
+from pdf2fb2.extract import BODY, Doc, extract
 from pdf2fb2.fb2 import write
 from pdf2fb2.ocr import finish, ocr_doc, pages_to_ocr
 
 # версия этапа: меняется вместе с логикой — старый кэш тогда не используется
 EXTRACT_VERSION = "10"
+
+# быстрый просмотр начала книги (профиль при загрузке): столько страниц текстового слоя;
+# сканы — tesseract пачками по QUICK_OCR_BATCH страниц (параллельно), пока не наберётся
+# QUICK_OCR_CHARS знаков текста: титул скана бывает и на 11-й странице, после уведомления
+# оцифровщика, штампов и пустых листов
+QUICK_PAGES = 15
+QUICK_OCR_BATCH = 6
+QUICK_OCR_CHARS = 2000
+
+# прогресс конвейера: (этап, сделано, всего); всего 0 — этап без счёта, только начался
+Progress = Callable[[str, int, int], None]
+
+_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+_locks_guard = threading.Lock()
+
+
+def _lock(key: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks[key]
 
 
 def job_id(pdf: Path) -> str:
@@ -34,15 +56,38 @@ class Job:
     def path(self, stage: str, name: str) -> Path:
         return self.dir / stage / name
 
-    def extract(self, force: bool = False) -> Doc:
+    def extract(self, force: bool = False, progress: Callable | None = None) -> Doc:
         cache = self.path("extract", f"ir.v{EXTRACT_VERSION}.json")
         if cache.exists() and not force:
             return Doc.load(cache)
-        doc = extract(self.pdf)
+        doc = extract(self.pdf, progress=progress)
         doc.save(cache)
         return doc
 
-    def ocr(self, doc: Doc, client, force: bool = False) -> tuple[Doc, checks.Check]:
+    def quick(self) -> Doc:
+        """Начало книги за секунды: текстовый слой первых страниц без модели разметки, для
+        сканов — tesseract нескольких страниц. Только для профиля (название, авторы)."""
+        cache = self.path("quick", f"ir.v{EXTRACT_VERSION}.json")
+        with _lock(str(cache)):  # сервис зовёт это из двух потоков: при загрузке и в сборке
+            if cache.exists():
+                return Doc.load(cache)
+            doc = extract(self.pdf, max_pages=QUICK_PAGES, layout=False)
+            scans = pages_to_ocr(doc)
+            for i in range(0, len(scans), QUICK_OCR_BATCH):
+                ocr_doc(doc, self.pdf, None, pages=scans[i : i + QUICK_OCR_BATCH])
+                if (
+                    sum(len(ln.text.strip()) for ln in doc.lines if ln.role == BODY)
+                    >= QUICK_OCR_CHARS
+                ):
+                    break
+            tmp = cache.with_suffix(".tmp")
+            doc.save(tmp)
+            tmp.replace(cache)
+            return doc
+
+    def ocr(
+        self, doc: Doc, client, force: bool = False, progress: Callable | None = None
+    ) -> tuple[Doc, checks.Check]:
         """Этап 9: распознать сканы и испорченные страницы; IR с распознанным текстом — в кэш."""
         mode = "vlm" if client is not None else "tess"
         cache = self.path("ocr", f"ir.v{EXTRACT_VERSION}.{mode}.json")
@@ -52,7 +97,7 @@ class Job:
             doc = Doc.load(cache)
             finish(doc)  # правила после распознавания могли измениться — OCR не повторяем
             return doc, checks.Check(**c)
-        res = ocr_doc(doc, self.pdf, client)
+        res = ocr_doc(doc, self.pdf, client, progress=progress)
         if client is None:
             status, summary = checks.WARN, f"{len(res.pages)} стр. только tesseract (без VLM)"
         else:
@@ -68,37 +113,100 @@ class Job:
         return doc, check
 
 
-def convert(
-    pdf: Path, output: Path, work_root: Path, force: bool = False, llm: bool = True
-) -> checks.Report:
-    """PDF -> FB2 + отчёт проверок (`<output>.report.md` рядом и в папке задания)."""
-    job = Job(pdf, work_root)
-    doc = job.extract(force=force)
-    extra = []
-    from pdf2fb2.llm import BudgetExceeded, Client
+def _client(job: Job, llm: bool):
+    """Клиент моделей; None и причина, если моделей нет."""
+    from pdf2fb2.llm import Client
 
-    client = Client(job_dir=job.dir) if llm else None
-    if client is not None and not client.key_file.exists():
-        extra.append(checks.Check("модели", checks.WARN, f"нет ключа {client.key_file} — без них"))
-        client = None
-    if pages_to_ocr(doc):
+    if not llm:
+        return None, ""
+    client = Client(job_dir=job.dir)
+    if not client.key_file.exists():
+        return None, f"нет ключа {client.key_file} — без них"
+    return client, ""
+
+
+def quick_profile(job: Job, client, doc: Doc | None = None):
+    """Профиль по началу книги. При загрузке и в сборке запрос к модели один и тот же —
+    второй раз ответ берётся из кэша. `doc` — полный IR скана, распознанный VLM: по нему
+    профиль точнее, чем по tesseract, и это стоит ещё одного дешёвого вызова."""
+    from pdf2fb2.profile import make_profile
+
+    quick = job.quick()
+    if doc is not None and any(p.ocr for p in quick.pages):
+        if any(p.ocr == "vlm" for p in doc.pages[: len(quick.pages)]):
+            return make_profile(doc, client)
+    return make_profile(quick, client)
+
+
+def quick_info(pdf: Path, work_root: Path, llm: bool = True) -> tuple[str, str]:
+    """Название и авторы сразу после загрузки (этап 13): модель по началу книги, без
+    модели или без бюджета — метаданные PDF. Пустая строка — не нашлось."""
+    from pdf2fb2.build import _authors, _title
+    from pdf2fb2.llm import BudgetExceeded
+
+    job = Job(pdf, work_root)
+    doc = job.quick()
+    title = _title(doc)
+    title = "" if title == Path(doc.source).stem else title
+    authors = [a for a in _authors(doc) if a.nickname != "Неизвестный автор"]
+    client, _ = _client(job, llm)
+    if client is not None:
         try:
-            doc, ocr_check = job.ocr(doc, client, force=force)
+            prof = quick_profile(job, client)
+            title = prof.title or title
+            authors = prof.authors or authors
+        except BudgetExceeded:
+            pass
+    names = [" ".join(p for p in (a.first_name, a.last_name) if p) or a.nickname for a in authors]
+    return title, ", ".join(n for n in names if n)
+
+
+def convert(
+    pdf: Path,
+    output: Path,
+    work_root: Path,
+    force: bool = False,
+    llm: bool = True,
+    progress: Progress | None = None,
+) -> checks.Report:
+    """PDF -> FB2 + отчёт проверок (`<output>.report.md` рядом и в папке задания).
+    `progress` получает этап и счёт по страницам или вызовам модели."""
+
+    def stage(name: str):
+        if progress is None:
+            return None
+        progress(name, 0, 0)
+        return lambda done, total: progress(name, done, total)
+
+    job = Job(pdf, work_root)
+    doc = job.extract(force=force, progress=stage("разметка"))
+    extra = []
+    from pdf2fb2.llm import BudgetExceeded
+
+    client, why = _client(job, llm)
+    if why:
+        extra.append(checks.Check("модели", checks.WARN, why))
+    if pages_to_ocr(doc):
+        tick = stage("распознавание")
+        try:
+            doc, ocr_check = job.ocr(doc, client, force=force, progress=tick)
         except BudgetExceeded as e:
-            doc, ocr_check = job.ocr(doc, None, force=force)
+            doc, ocr_check = job.ocr(doc, None, force=force, progress=tick)
             ocr_check.summary += f"; VLM не вызван: {e}"
             ocr_check.status = checks.WARN
         extra.append(ocr_check)
+    stage("сборка")
     built = build(doc, pdf)
     book, stats = built.book, built.stats
     (job.dir / "build").mkdir(exist_ok=True)
     job.path("build", "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
-    from pdf2fb2.profile import apply_profile, make_profile
+    from pdf2fb2.profile import apply_profile
     from pdf2fb2.proofread import proofread
 
     if client:
+        stage("профиль")
         try:
-            prof = make_profile(doc, client)
+            prof = quick_profile(job, client, doc)
             apply_profile(book, prof)
             got = [
                 k for k in ("title", "authors", "year", "genre", "annotation") if getattr(prof, k)
@@ -109,12 +217,13 @@ def convert(
         except BudgetExceeded as e:
             extra.append(checks.Check("профиль", checks.WARN, f"не выполнен: {e}"))
     try:
-        pr = proofread(book, built.hyphen_guesses, client)
+        pr = proofread(book, built.hyphen_guesses, client, progress=stage("вычитка"))
         st = checks.WARN if pr.errors else checks.OK
         summary = ", ".join(f"{k}: {v}" for k, v in sorted(pr.stats.items()))
         extra.append(checks.Check("вычитка", st, f"{summary}; ${pr.cost:.4f}", pr.errors))
     except BudgetExceeded as e:
         extra.append(checks.Check("вычитка", checks.WARN, f"не выполнена: {e}"))
+    stage("проверки")
     output.parent.mkdir(parents=True, exist_ok=True)
     write(book, output)
     rules = ", ".join(f"{k}: {v}" for k, v in sorted(stats.items()))

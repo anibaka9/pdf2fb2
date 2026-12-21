@@ -1,0 +1,432 @@
+"""Просмотр книги в браузере: FB2 → одна HTML-страница с оглавлением и сносками.
+
+Без JS и библиотек: обход дерева lxml. Картинки не встраиваются в страницу, а выкладываются
+файлами рядом (`img/<id>`) и грузятся отдельными запросами. Ссылки на страницах относительные.
+
+Якоря страниц PDF (`id="page-N"`, их ставит `fb2.build`) переходят в HTML как есть, поэтому
+отчёт проверок ссылается на место в книге: «стр. 12» → `read#page-12`.
+"""
+
+from __future__ import annotations
+
+import base64
+import html
+import json
+import re
+import struct
+from pathlib import Path
+
+from lxml import etree
+
+FB = "{http://www.gribuser.ru/xml/fictionbook/2.0}"
+HREF = "{http://www.w3.org/1999/xlink}href"
+_SAFE_ID = re.compile(r"^[\w.\-]+$")
+_PAGE = re.compile(r"^page-(\d+)$")
+VERSION = "1"  # меняется вместе с разметкой — старые страницы перерисовываются
+
+CSS = """
+body { font: 18px/1.55 Georgia, 'PT Serif', serif; max-width: 42em; margin: 2em auto;
+  padding: 0 1em; color: #222; background: #fdfcf8; }
+nav.top { font: 14px system-ui, sans-serif; color: #777; }
+nav.toc { font-size: .95em; border-bottom: 1px solid #ddd; margin-bottom: 2em; }
+nav.toc ul { list-style: none; padding-left: 1.2em; } nav.toc > ul { padding-left: 0; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; } h1.book { text-align: center; }
+p { margin: 0; text-indent: 1.5em; } p.subtitle { text-align: center; font-weight: bold;
+  margin: 1em 0; text-indent: 0; }
+.title p { text-indent: 0; }
+.epigraph { margin: 1em 0 1em 40%; font-style: italic; }
+blockquote { margin: 1em 2em; }
+.author { text-align: right; font-style: italic; text-indent: 0; }
+.poem { margin: 1em 2em; } .stanza { margin-bottom: .8em; } .v { text-indent: 0; }
+figure { text-align: center; margin: 1em 0; } img { max-width: 100%; height: auto; }
+table { border-collapse: collapse; margin: 1em auto; font-size: .9em; }
+td, th { border: 1px solid #bbb; padding: .2em .5em; vertical-align: top; }
+a.note { text-decoration: none; } a.note sup { font-size: .75em; }
+.notes { margin-top: 3em; border-top: 1px solid #ccc; font-size: .9em; }
+.notes section { margin: .6em 0; } .notes .label { font-weight: bold; }
+:target { background: #fff3b0; }
+.annotation { font-style: italic; margin: 1em 0 2em; }
+.cover { text-align: center; }
+.cover img { max-height: 70vh; }
+"""
+
+
+def _tag(el) -> str:
+    return el.tag[len(FB) :] if isinstance(el.tag, str) and el.tag.startswith(FB) else ""
+
+
+def _id(el) -> str:
+    i = el.get("id")
+    return f' id="{html.escape(i)}"' if i else ""
+
+
+class _Render:
+    def __init__(self, images: dict[str, tuple[str, str]]) -> None:
+        self.images = images  # id binary -> (имя файла, атрибуты размера)
+        self.out: list[str] = []
+        self.toc: list[tuple[int, str, str]] = []  # уровень, якорь, заголовок
+        self.refs: dict[str, str] = {}  # id сноски -> якорь первой ссылки на неё
+        self.n_sections = 0
+
+    def w(self, s: str) -> None:
+        self.out.append(s)
+
+    # --- строчные ---
+
+    def text(self, s: str | None) -> None:
+        if s:
+            self.w(html.escape(s))
+
+    def inline(self, el) -> None:
+        self.text(el.text)
+        for c in el:
+            self.inline_el(c)
+            self.text(c.tail)
+
+    def inline_el(self, el) -> None:
+        t = _tag(el)
+        simple = {"strong": "strong", "emphasis": "em", "sup": "sup", "sub": "sub",
+                  "code": "code", "strikethrough": "s"}  # fmt: skip
+        if t in simple:
+            self.w(f"<{simple[t]}>")
+            self.inline(el)
+            self.w(f"</{simple[t]}>")
+        elif t == "a":
+            href = el.get(HREF) or ""
+            if el.get("type") == "note" and href.startswith("#"):
+                nid = href[1:]
+                ref = f"ref-{nid}"
+                attr = "" if nid in self.refs else f' id="{html.escape(ref)}"'
+                self.refs.setdefault(nid, ref)
+                self.w(f'<a class="note" href="#{html.escape(nid)}"{attr}><sup>')
+                self.inline(el)
+                self.w("</sup></a>")
+            else:
+                self.w(f'<a href="{html.escape(href)}">')
+                self.inline(el)
+                self.w("</a>")
+        elif t == "image":
+            self.img(el, inline=True)
+        else:  # неизвестное — только текст
+            self.inline(el)
+
+    def img(self, el, inline: bool = False) -> None:
+        bid = (el.get(HREF) or "").lstrip("#")
+        if bid not in self.images:
+            return
+        src, size = self.images[bid]
+        alt = html.escape(el.get("alt") or el.get("title") or "")
+        # размер известен заранее: ленивые картинки не сдвигают текст после перехода к якорю
+        tag = f'<img src="img/{html.escape(src)}"{size} alt="{alt}" loading="lazy">'
+        if inline:
+            self.w(tag)
+        else:
+            cap = el.get("title")
+            cap = f"<figcaption>{html.escape(cap)}</figcaption>" if cap else ""
+            self.w(f"<figure{_id(el)}>{tag}{cap}</figure>\n")
+
+    # --- блоки ---
+
+    def p(self, el, cls: str = "") -> None:
+        c = f' class="{cls}"' if cls else ""
+        self.w(f"<p{_id(el)}{c}>")
+        self.inline(el)
+        self.w("</p>\n")
+
+    def block(self, el, depth: int) -> None:
+        t = _tag(el)
+        if t == "p":
+            self.p(el)
+        elif t == "subtitle":
+            self.p(el, "subtitle")
+        elif t == "text-author":
+            self.p(el, "author")
+        elif t == "empty-line":
+            self.w("<br>\n")
+        elif t == "image":
+            self.img(el)
+        elif t == "table":
+            self.w(f"<table{_id(el)}>\n")
+            for tr in el:
+                self.w("<tr>")
+                for td in tr:
+                    tag = "th" if _tag(td) == "th" else "td"
+                    span = "".join(
+                        f' {k}="{html.escape(td.get(k))}"'
+                        for k in ("colspan", "rowspan")
+                        if td.get(k)
+                    )
+                    self.w(f"<{tag}{span}>")
+                    self.inline(td)
+                    self.w(f"</{tag}>")
+                self.w("</tr>\n")
+            self.w("</table>\n")
+        elif t == "cite":
+            self.w(f"<blockquote{_id(el)}>\n")
+            for c in el:
+                self.block(c, depth)
+            self.w("</blockquote>\n")
+        elif t == "epigraph":
+            self.w(f'<div class="epigraph"{_id(el)}>\n')
+            for c in el:
+                self.block(c, depth)
+            self.w("</div>\n")
+        elif t == "poem":
+            self.w(f'<div class="poem"{_id(el)}>\n')
+            for c in el:
+                self.block(c, depth)
+            self.w("</div>\n")
+        elif t == "stanza":
+            self.w('<div class="stanza">\n')
+            for c in el:
+                self.block(c, depth)
+            self.w("</div>\n")
+        elif t == "v":
+            self.p(el, "v")
+        elif t == "title":
+            self.title(el, depth, None)
+        elif t == "section":
+            self.section(el, depth + 1)
+
+    def title(self, el, depth: int, anchor: str | None) -> None:
+        h = min(depth + 1, 6)
+        a = f' id="{html.escape(anchor)}"' if anchor else ""
+        self.w(f'<h{h} class="title"{a}>')
+        parts = []
+        for p in el:
+            if _tag(p) == "p":
+                start = len(self.out)
+                if p.get("id"):  # якорь страницы внутри заголовка
+                    self.w(f'<span id="{html.escape(p.get("id"))}"></span>')
+                self.inline(p)
+                parts.append("".join(self.out[start:]))
+                del self.out[start:]
+        self.w("<br>".join(parts))
+        self.w(f"</h{h}>\n")
+        if anchor:
+            lines = (" ".join("".join(p.itertext()).split()) for p in el if _tag(p) == "p")
+            self.toc.append((depth, anchor, " ".join(x for x in lines if x)))
+
+    def section(self, el, depth: int) -> None:
+        self.n_sections += 1
+        anchor = el.get("id") or f"s-{self.n_sections}"
+        self.w(f'<section id="{html.escape(anchor)}">\n')
+        for c in el:
+            if _tag(c) == "title":
+                self.title(c, depth, anchor)
+            else:
+                self.block(c, depth)
+        self.w("</section>\n")
+
+    def notes(self, body) -> None:
+        self.w('<div class="notes">\n')
+        for c in body:
+            t = _tag(c)
+            if t == "title":
+                self.w("<h2>")
+                self.w(html.escape(" ".join("".join(c.itertext()).split())))
+                self.w("</h2>\n")
+            elif t == "section":
+                nid = c.get("id") or ""
+                self.w(f'<section id="{html.escape(nid)}">')
+                label: str | None = ""
+                for x in c:
+                    if _tag(x) == "title":
+                        label = " ".join("".join(x.itertext()).split())
+                        continue
+                    if label is not None:
+                        back = self.refs.get(nid)
+                        lab = html.escape(label)
+                        lab = f'<a href="#{html.escape(back)}">{lab}</a>' if back else lab
+                        self.w(f'<span class="label">{lab}</span> ')
+                        label = None
+                    self.block(x, 1)
+                self.w("</section>\n")
+        self.w("</div>\n")
+
+
+def _ext(content_type: str) -> str:
+    return {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif"}.get(content_type, "")
+
+
+def _size(data: bytes) -> str:
+    """Атрибуты width/height картинки (PNG — по заголовку, прочее — через PyMuPDF)."""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", data[16:24])
+        else:
+            import pymupdf
+
+            pix = pymupdf.Pixmap(data)
+            w, h = pix.width, pix.height
+    except Exception:  # noqa: BLE001 — нет размера, картинка всё равно покажется
+        return ""
+    return f' width="{w}" height="{h}"'
+
+
+def render(fb2: Path, out_dir: Path) -> None:
+    """FB2 → `out_dir/index.html`, картинки — `out_dir/img/`, якоря — `out_dir/ids.json`."""
+    tree = etree.parse(str(fb2), etree.XMLParser(huge_tree=True))
+    root = tree.getroot()
+    img_dir = out_dir / "img"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    images: dict[str, str] = {}
+    for b in root.findall(f"{FB}binary"):
+        bid = b.get("id") or ""
+        if not _SAFE_ID.match(bid):
+            continue
+        name = bid if Path(bid).suffix else bid + _ext(b.get("content-type") or "")
+        data = base64.b64decode(b.text or "")
+        (img_dir / name).write_bytes(data)
+        images[bid] = (name, _size(data))
+
+    r = _Render(images)
+    ti = root.find(f"{FB}description/{FB}title-info")
+    book_title = ""
+    authors: list[str] = []
+    if ti is not None:
+        book_title = ti.findtext(f"{FB}book-title") or ""
+        for a in ti.findall(f"{FB}author"):
+            parts = [
+                a.findtext(f"{FB}{k}") or "" for k in ("first-name", "middle-name", "last-name")
+            ]
+            name = " ".join(p for p in parts if p) or a.findtext(f"{FB}nickname") or ""
+            if name:
+                authors.append(name)
+        cover = ti.find(f"{FB}coverpage/{FB}image")
+        if cover is not None:
+            r.w('<div class="cover">')
+            r.img(cover)
+            r.w("</div>\n")
+        ann = ti.find(f"{FB}annotation")
+        if ann is not None:
+            r.w('<div class="annotation">\n')
+            for c in ann:
+                r.block(c, 1)
+            r.w("</div>\n")
+
+    bodies = root.findall(f"{FB}body")
+    notes = [b for b in bodies if b.get("name") == "notes"]
+    for body in bodies:
+        if body in notes:
+            continue
+        for c in body:
+            r.section(c, 1) if _tag(c) == "section" else r.block(c, 0)
+    main = "".join(r.out)
+    r.out = []
+    for body in notes:
+        r.notes(body)
+    main += "".join(r.out)
+
+    toc = ""
+    if r.toc:
+        items = [
+            (d, f'<a href="#{html.escape(a)}">{html.escape(t) or "…"}</a>') for d, a, t in r.toc
+        ]
+        toc = f'<nav class="toc"><h2>Оглавление</h2>{_nested(items)}</nav>\n'
+
+    e = html.escape
+    head = f"""<!DOCTYPE html>
+<html lang="{e(ti.findtext(f"{FB}lang") or "ru") if ti is not None else "ru"}"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{e(book_title or "Книга")}</title><style>{CSS}</style></head><body>
+<nav class="top"><a href="../../">← все книги</a> · <a href="report">отчёт</a>
+ · <a href="fb2">FB2</a></nav>
+<h1 class="book">{e(book_title)}</h1>
+<p class="author" style="text-align:center">{e(", ".join(authors))}</p>
+"""
+    (out_dir / "index.html").write_text(head + toc + main + "</body></html>\n", "utf-8")
+    ids = sorted(set(tree.xpath("//@id")))
+    (out_dir / "ids.json").write_text(json.dumps({"version": VERSION, "ids": ids}), "utf-8")
+
+
+def page_target(page: int, ids: set[str]) -> str | None:
+    """Якорь для «стр. N»: своя страница, иначе ближайшая до неё (абзац начался раньше),
+    иначе ближайшая после."""
+    pages = sorted(int(m[1]) for i in ids if (m := _PAGE.match(i)))
+    if not pages:
+        return None
+    before = [p for p in pages if p <= page]
+    return f"page-{before[-1] if before else pages[0]}"
+
+
+_REF = re.compile(r"стр\. (\d+)|\bp(\d{4})l\d{3}\b|\b([\w\-.]+)\b")
+
+
+def _linkify(s: str, ids: set[str]) -> str:
+    """Экранированный HTML строки отчёта со ссылками на страницы, строки PDF и сноски."""
+    out = []
+    pos = 0
+    for m in _REF.finditer(s):
+        target = None
+        if m[1]:
+            target = page_target(int(m[1]), ids)
+        elif m[2]:
+            target = page_target(int(m[2]) + 1, ids)
+        elif m[3] in ids and not _PAGE.match(m[3]):
+            target = m[3]
+        if target is None:
+            continue
+        out.append(html.escape(s[pos : m.start()]))
+        out.append(f'<a href="read#{html.escape(target)}">{html.escape(m[0])}</a>')
+        pos = m.end()
+    out.append(html.escape(s[pos:]))
+    return "".join(out)
+
+
+def _nested(items: list[tuple[int, str]]) -> str:
+    """Вложенный список `<ul>` из пар (уровень с 1, HTML пункта); вложенный — внутри `<li>`."""
+    out: list[str] = []
+    depth = 0
+    for level, item in items:
+        if level <= depth:
+            out.append("</li>")
+        while depth > level:
+            out.append("</ul></li>")
+            depth -= 1
+        while depth < level:
+            out.append("<ul>" if depth + 1 == level else "<ul><li>")
+            depth += 1
+        out.append(f"<li>{item}")
+    out.append("</li></ul>" * depth)
+    return "".join(out)
+
+
+def _md_inline(s: str, ids: set[str]) -> str:
+    parts = re.split(r"\*\*(.+?)\*\*", s)
+    return "".join(
+        f"<strong>{_linkify(p, ids)}</strong>" if i % 2 else _linkify(p, ids)
+        for i, p in enumerate(parts)
+    )
+
+
+def report_html(md: str, ids: set[str], title: str = "") -> str:
+    """Отчёт (`Report.markdown()`) → HTML со ссылками на место в книге."""
+    body: list[str] = []
+    items: list[tuple[int, str]] = []
+    for line in md.splitlines() + [""]:
+        m = re.match(r"^( *)- (.*)$", line)
+        if m:
+            items.append((len(m[1]) // 2 + 1, _md_inline(m[2], ids)))
+            continue
+        if items:
+            body.append(_nested(items))
+            items = []
+        if line.startswith("# "):
+            body.append(f"<h1>{_md_inline(line[2:], ids)}</h1>")
+        elif line.strip():
+            body.append(f"<p>{_md_inline(line, ids)}</p>")
+    e = html.escape
+    return f"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Отчёт: {e(title)}</title>
+<style>body {{ font: 16px/1.45 system-ui, sans-serif; max-width: 860px; margin: 2em auto;
+padding: 0 1em; color: #222; }} li {{ margin: .2em 0; }} nav {{ color: #777; }}</style>
+</head><body>
+<nav><a href="../../">← все книги</a> · <a href="read">читать</a>
+ · <a href="report.md">текстом</a></nav>
+<p><strong>{e(title)}</strong></p>
+{"".join(body)}
+</body></html>
+"""

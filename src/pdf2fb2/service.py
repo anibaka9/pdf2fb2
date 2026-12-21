@@ -7,6 +7,7 @@
     jobs/<id>.json       задание: имя, статус, этап и прогресс, итог проверок, ошибка
     inbox/<id>.pdf       загруженный PDF
     books/<id>.fb2       результат, рядом <id>.report.md
+    books/<id>.read/     HTML для чтения в браузере и картинки (делается при первом просмотре)
     work/                кэш этапов конвейера
 """
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import mimetypes
 import queue
 import re
 import threading
@@ -62,6 +64,7 @@ class Store:
         for d in ("jobs", "inbox", "books", "work"):
             (root / d).mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
+        self.render_lock = threading.Lock()
 
     def path(self, kind: str, job_id: str, ext: str) -> Path:
         return self.root / kind / f"{job_id}{ext}"
@@ -94,6 +97,23 @@ class Store:
         if not _ID.match(job_id) or not p.exists():
             return None
         return JobInfo(**json.loads(p.read_text("utf-8")))
+
+    def reader(self, job_id: str) -> Path:
+        """Папка просмотра книги в браузере; перерисовывается, если FB2 или разметка новее."""
+        from pdf2fb2 import reader
+
+        fb2 = self.path("books", job_id, ".fb2")
+        out = self.root / "books" / f"{job_id}.read"
+        with self.render_lock:
+            ids = out / "ids.json"
+            fresh = (
+                ids.exists()
+                and ids.stat().st_mtime >= fb2.stat().st_mtime
+                and json.loads(ids.read_text("utf-8")).get("version") == reader.VERSION
+            )
+            if not fresh:
+                reader.render(fb2, out)
+        return out
 
     def all(self) -> list[JobInfo]:
         jobs = [
@@ -308,7 +328,10 @@ def _row(j: JobInfo) -> str:
             status += f"<br><progress value={j.done} max={j.total}></progress>"
     if j.status == "done":
         status = f"{REPORT.get(j.report, '')} {status} <span class=muted>{j.seconds:.0f} с</span>"
-        links = f'<a href="books/{j.id}.fb2">FB2</a> · <a href="books/{j.id}.report">отчёт</a>'
+        links = (
+            f'<a href="books/{j.id}/read">читать</a> · <a href="books/{j.id}.fb2">FB2</a>'
+            f' · <a href="books/{j.id}/report">отчёт</a>'
+        )
     elif j.status == "failed":
         status += f"<br><span class=muted>{e(j.error[:200])}</span>"
         links = ""
@@ -406,7 +429,40 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                     return self._send(200, data, "application/fb2+xml", {"Content-Disposition": cd})
                 rep = store.path("books", job.id, ".report.md").read_text("utf-8")
                 return self._send(200, rep, "text/plain; charset=utf-8")
+            m = re.fullmatch(
+                r"/books/([0-9a-f]{16})/(read|report|report\.md|fb2|img/[\w.\-]+)", path
+            )
+            if m:
+                return self._book(m[1], m[2])
             return self._send(404, "не найдено", "text/plain; charset=utf-8")
+
+        def _book(self, job_id: str, what: str) -> None:
+            """Просмотр в браузере: `read` — книга, `report` — отчёт со ссылками на страницы."""
+            from pdf2fb2 import reader
+
+            job = store.get(job_id)
+            if job is None or job.status != "done":
+                return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
+            if what == "fb2":
+                return self._send(302, "", "text/plain", {"Location": f"../{job_id}.fb2"})
+            if what == "report.md":
+                return self._send(302, "", "text/plain", {"Location": f"../{job_id}.report"})
+            out = store.reader(job_id)
+            if what == "read":
+                return self._send(
+                    200, (out / "index.html").read_bytes(), "text/html; charset=utf-8"
+                )
+            if what == "report":
+                ids = set(json.loads((out / "ids.json").read_text("utf-8"))["ids"])
+                md = store.path("books", job_id, ".report.md").read_text("utf-8")
+                page = reader.report_html(md, ids, job.title or job.name)
+                return self._send(200, page, "text/html; charset=utf-8")
+            img = out / what  # img/<имя>: имя проверено регулярным выражением
+            if not img.is_file() or img.name.startswith("."):
+                return self._send(404, "нет картинки", "text/plain; charset=utf-8")
+            ctype = mimetypes.guess_type(img.name)[0] or "application/octet-stream"
+            cache = {"Cache-Control": "max-age=86400"}
+            return self._send(200, img.read_bytes(), ctype, cache)
 
         def do_POST(self) -> None:  # noqa: N802
             path = urllib.parse.urlsplit(self.path).path

@@ -44,7 +44,7 @@
 
 По правилам `~/programming/homeserver`:
 
-- контейнер `pdf2fb2` (`Dockerfile`, `compose.yaml`): веб-страница загрузки под `/pdf2fb2/` через Caddy, очередь заданий (JSON-файлы, один воркер), отчёты, **OPDS-каталог** `/pdf2fb2/opds`, `/healthz`; данные — `/srv/pdf2fb2/data`, ключ — `/srv/pdf2fb2/secrets/opencode.key`;
+- контейнер `pdf2fb2` (`Dockerfile`, `compose.yaml`): веб-страница загрузки под `/pdf2fb2/` через Caddy, очередь заданий (JSON-файлы, один воркер), отчёты, **просмотр книги в браузере** (`reader.py`: FB2 → HTML, отчёт со ссылками на страницы через якоря `page-N` в FB2), **OPDS-каталог** `/pdf2fb2/opds`, `/healthz`; данные — `/srv/pdf2fb2/data`, ключ — `/srv/pdf2fb2/secrets/opencode.key`;
 - CLI для Claude и людей: `pdf2fb2 submit файл.pdf` — отправить и дождаться;
 - выкладка — `./deploy` из этого репозитория (с Мака), маршрут — `./deploy proxy` в homeserver.
 

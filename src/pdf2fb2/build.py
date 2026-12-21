@@ -71,8 +71,17 @@ class Ctx:
     stats: Counter[str] = field(default_factory=Counter)
     dropped: dict[str, str] = field(default_factory=dict)  # id строки -> причина
     synthetic: dict[int, list[Item]] = field(default_factory=dict)  # страница -> заголовки
-    margins: dict[int, Margins] = field(default_factory=dict)
+    flow: dict[int, list[Line]] = field(default_factory=dict)  # строки текста страницы
+    page_margins: dict[int, Margins] = field(default_factory=dict)
+    _margin_cache: dict[str, Margins] = field(default_factory=dict)
     _lines: dict[str, Line] = field(default_factory=dict)
+
+    def margin_for(self, ln: Line) -> Margins | None:
+        m = self._margin_cache.get(ln.id)
+        if m is None and ln.page in self.flow:
+            m = line_margins(ln, self.flow[ln.page], self.page_margins.get(ln.page))
+            self._margin_cache[ln.id] = m
+        return m
 
     def line_size(self, lid: str) -> float | None:
         if not self._lines:
@@ -88,9 +97,9 @@ class Built:
     dropped: dict[str, str]  # строки, выброшенные сборкой, с причиной (для проверок)
 
 
-_BULLET = re.compile(r"^\s*([•▪◦●■–—\-*]|\d{1,2}[.)]|[a-zа-я][.)])[\s\t]", re.I)
-_NOTE_LABEL = re.compile(r"^\s*(\d{1,3}|\*{1,3}|[†‡§])\s*$")
-_NOTE_START = re.compile(r"^\s*(\d{1,3}|\*{1,3}|[†‡§])[\s.)]")
+_BULLET = re.compile(r"^\s*([•▪◦●■–—\-*]|\d{1,2}[.)]|[a-zа-я]\))[\s\t]", re.I)
+_NOTE_LABEL = re.compile(r"^\s*(\d{1,3}|[*∗]{1,3}|[†‡§])\s*$")
+_NOTE_START = re.compile(r"^\s*(\d{1,3}|[*∗]{1,3}|[†‡§])[\s.)]")
 _END_PUNCT = tuple('.!?…:;»"”)')
 
 
@@ -116,8 +125,7 @@ def build(doc: Doc, pdf_path: Path) -> Built:
         flow = [ln for ln in flow if ln.id not in fig_lines]
         if not flow and not figs and doc.pages[pno].images and not doc.pages[pno].scanned:
             figs = [_page_image(pno, ctx)]  # страница-картинка (обложка, вклейка)
-        margin = _margins(flow, ctx)
-        ctx.margins[pno] = margin
+        margin = _page_margins(pno, flow, ctx)
         for h in ctx.synthetic.get(pno, []):
             items.append(h)
             open_para = None
@@ -143,7 +151,9 @@ def build(doc: Doc, pdf_path: Path) -> Built:
                 _append_line(open_para, ln, pno, labels, ctx, joiner="")
                 ctx.stats["drop_caps"] += 1
                 continue
-            if open_para is not None and _continues(open_para, ln, margin, ctx):
+            if open_para is not None and _continues(
+                open_para, ln, ctx.margin_for(ln) or margin, ctx
+            ):
                 _append_line(open_para, ln, pno, labels, ctx)
                 continue
             open_para = Item("para")
@@ -213,7 +223,7 @@ def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[
             out.append(NoteRef(labels.pop(m.group(1)), m.group(1)))
             ctx.stats["note_refs"] += 1
             continue
-        star = re.search(r"(\*{1,3})(\s*)$", text) if not sup else None
+        star = re.search(r"([*∗]{1,3})(\s*)$", text) if not sup else None
         if star and star.group(1) in labels and text[: star.start()].strip():
             # «Заголовок*»: звёздочка обычным кеглем — маркер сноски
             out.append(Text(text[: star.start()]))
@@ -380,48 +390,97 @@ def _margins(lines: list[Line], ctx: Ctx) -> Margins:
     return Margins(left, right)
 
 
+def _page_margins(pno: int, lines: list[Line], ctx: Ctx) -> Margins:
+    """Поля страницы в целом; строки получают свои поля через ctx.margin_for."""
+    ctx.flow[pno] = lines
+    ctx.page_margins[pno] = _margins(lines, ctx)
+    return ctx.page_margins[pno]
+
+
+def _mode(xs: list[float]) -> tuple[float, int]:
+    c = Counter(round(x / 2) * 2 for x in xs)
+    v, n = c.most_common(1)[0]
+    return float(v), n
+
+
+def line_margins(ln: Line, lines: list[Line], page: Margins | None = None) -> Margins:
+    """Поля «по соседям»: строки того же кегля на странице, начинающиеся там же.
+    Правое поле — мода правых краёв (строки с выключкой кончаются в одной точке): так
+    колонки, аннотации, цитаты и сноски получают свои поля без явного поиска колонок.
+    Левое — мода левых краёв строк, начинающихся там же или левее (красная строка — правее)."""
+    em = max(ln.size, 6.0)
+    same = [x for x in lines if abs(x.size - ln.size) < 1.0]
+    rpeers = [x for x in same if abs(x.bbox[0] - ln.bbox[0]) <= 1.0 * em] or [ln]
+    lpeers = [x for x in same if ln.bbox[0] - 3 * em <= x.bbox[0] <= ln.bbox[0] + 0.5 * em]
+    right, n = _mode([x.bbox[2] for x in rpeers])
+    if n < 3:
+        # соседей мало (строка по центру, одиночная): поле страницы, а не свой край
+        right = page.right if page else max(x.bbox[2] for x in rpeers)
+    left, _ = _mode([x.bbox[0] for x in lpeers or [ln]])
+    return Margins(left, right)
+
+
 def _continues(item: Item, ln: Line, m: Margins, ctx: Ctx) -> bool:
-    """Продолжает ли строка открытый абзац."""
+    reason = _break_reason(item, ln, m, ctx)
+    if reason is not None and item.last is not None:
+        t = item.last.text.rstrip()
+        if t and (t[-1].isalpha() or t[-1] in ",-"):
+            ctx.stats[f"break_midsentence:{reason}"] += 1  # для разбора правил
+    return reason is None
+
+
+def _break_reason(item: Item, ln: Line, m: Margins, ctx: Ctx) -> str | None:
+    """Почему строка не продолжает открытый абзац (None — продолжает)."""
     prev = item.last
     if prev is None:
-        return False
+        return "start"
     size = ln.size
     em = max(size, 6.0)
     if item.subtitle:
         # заголовок в несколько строк: тот же кегль, вплотную, на той же странице
-        return (
+        ok = (
             _is_subtitle(ln, ctx)
             and abs(size - prev.size) < 0.5
             and prev.page == ln.page
             and 0 <= ln.bbox[1] - prev.bbox[3] < 0.9 * em
         )
+        return None if ok else "after_subtitle"
     if _BULLET.match(ln.text) and ln.bbox[0] <= m.left + 3 * em:
-        return False
+        return "bullet"
     if abs(size - prev.size) > 1.2:
-        return False  # сменился кегль: цитата, подпись, сноска
+        return "size"  # сменился кегль: цитата, подпись, сноска
     if _is_subtitle(ln, ctx):
-        return False
+        return "subtitle"
     same_page = prev.page == ln.page
+    pm = ctx.margin_for(prev) or m
     if same_page:
         gap = ln.bbox[1] - prev.bbox[3]
         if gap > 0.9 * em:
-            return False  # пустая строка между абзацами
+            return "gap"  # пустая строка между абзацами
         if ln.bbox[1] < prev.bbox[1] - 2:
-            # строка выше предыдущей: новая колонка — продолжаем, только если абзац не кончился
-            return not prev.text.rstrip().endswith(_END_PUNCT) or _short(prev, m, em) is False
-    if _short(prev, m, em) and prev.page == ln.page:
-        return False
-    prev_m = ctx.margins.get(prev.page, m)
-    if not same_page and prev.text.rstrip().endswith(_END_PUNCT) and _short(prev, prev_m, em):
-        return False  # абзац кончился короткой строкой внизу прошлой страницы
-    indent = ln.bbox[0] - m.left
+            # строка выше предыдущей: новая колонка — продолжаем, если абзац не кончился
+            if prev.text.rstrip().endswith(_END_PUNCT) and _short(prev, pm, em):
+                return "column_end"
+            return None if not _indented(ln, m, em) else "column_indent"
+    if _short(prev, pm, em):
+        if same_page or prev.text.rstrip().endswith(_END_PUNCT):
+            return "short"  # абзац кончился короткой строкой (внизу прошлой страницы тоже)
     if item.bullet_x is not None:
-        # пункт списка с висячим отступом: продолжение — правее маркера
-        return ln.bbox[0] > item.bullet_x + 0.3 * em or not same_page
-    if indent > 0.6 * em and (same_page or ln.bbox[0] > prev.bbox[0] + 0.6 * em):
-        # красная строка
-        return False
-    return True
+        # внутри пункта сдвиг вправо от прошлой строки (кроме второй строки пункта с висячим
+        # отступом) — красная строка следующего абзаца
+        if len(item.sources) > 1 and ln.bbox[0] > prev.bbox[0] + 0.6 * em:
+            return "indent"
+        # продолжение пункта списка: висячий отступ (правее маркера) или от левого поля
+        if ln.bbox[0] > item.bullet_x + 0.3 * em or abs(ln.bbox[0] - m.left) < 0.6 * em:
+            return None
+        return None if not same_page else "bullet_shape"
+    if _indented(ln, m, em) and ln.bbox[0] > prev.bbox[0] + 0.6 * em:
+        return "indent"  # красная строка (сдвиг и от поля, и от прошлой строки)
+    return None
+
+
+def _indented(ln: Line, m: Margins, em: float) -> bool:
+    return ln.bbox[0] - m.left > 0.6 * em
 
 
 def _short(prev: Line, m: Margins, em: float) -> bool:
@@ -500,7 +559,7 @@ def _attach_notes(pno: int, zone: list[Line], ctx: Ctx) -> tuple[dict[str, str],
         for s in ln.spans:
             if (s.flags & 1 or s.size < 0.8 * ln.size) and _NOTE_LABEL.match(s.text):
                 body_marks.add(s.text.strip())
-        m = re.search(r"[^\s*](\*{1,3})\s*$", ln.text)
+        m = re.search(r"[^\s*∗]([*∗]{1,3})\s*$", ln.text)
         if m:  # «Заголовок*» — звёздочка обычным кеглем в конце строки
             body_marks.add(m.group(1))
     groups: list[tuple[str, list[Line]]] = []
@@ -667,8 +726,8 @@ def _link_refs(items: list[Item], ids: dict[str, str], ctx: Ctx) -> int:
                     continue
             if isinstance(x, Styled):
                 x.children = walk(x.children)
-            elif isinstance(x, Text) and x.text.rstrip().endswith("*"):
-                m = re.search(r"(\*{1,3})(\s*)$", x.text)
+            elif isinstance(x, Text) and x.text.rstrip().endswith(("*", "∗")):
+                m = re.search(r"([*∗]{1,3})(\s*)$", x.text)
                 if m and m.group(1) in left:
                     res += [Text(x.text[: m.start()]), NoteRef(left.pop(m.group(1)), m.group(1))]
                     if m.group(2):

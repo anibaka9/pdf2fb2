@@ -118,7 +118,13 @@ def _blocks(kind: str, blocks) -> Iterator[Piece]:
             case Section():
                 yield from _section(b)
             case Para():
-                yield Piece("subtitle" if b.subtitle else kind, _inline_text(b.inlines), b.sources)
+                code = (
+                    len(b.inlines) == 1
+                    and isinstance(b.inlines[0], Styled)
+                    and (b.inlines[0].style == "code")
+                )
+                k = "subtitle" if b.subtitle else ("code" if code and kind == "para" else kind)
+                yield Piece(k, _inline_text(b.inlines), b.sources)
             case EmptyLine():
                 yield Piece("empty", "", b.sources)
             case Image():
@@ -239,7 +245,7 @@ def _optional_labels(text: str) -> tuple[str, list[str]]:
     return re.sub(r"\x00\S+", " ", text), [w for lb in labels for w in words(lb)]
 
 
-_LABEL = re.compile(r"^\s*(\d{1,3}|\*{1,3}|[†‡§])\s*$")
+_LABEL = re.compile(r"^\s*(\d{1,3}|[*∗]{1,3}|[†‡§])\s*$")
 
 
 def _line_text(ln: Line) -> str:
@@ -376,8 +382,8 @@ def check_coverage(
         a[0] += n if hit[ti] else 0
     per_page = [(p, f, t) for p, (f, t) in sorted(acc.items()) if t]  # в буквах
     found = sum(f for _, f, _ in per_page)
-    total = sum(t for _, _, t in per_page) or 1
-    ratio = found / total
+    total = sum(t for _, _, t in per_page)
+    ratio = found / total if total else 1.0
     low = [(p, f / t) for p, f, t in per_page if f / t < PAGE_WARN]
     details = [f"стр. {p + 1}: {r:.1%}" for p, r in sorted(low, key=lambda x: x[1])]
     worst = min((r for _, r in low), default=1.0)
@@ -493,6 +499,49 @@ def check_headers(doc: Doc, book: Book) -> Check:
     )
 
 
+BROKEN_WARN = 0.15  # доля абзацев, оборванных посреди предложения
+HYPHEN_WARN = 0.01  # доля абзацев, кончающихся неубранным переносом
+
+
+def check_shape(book: Book) -> Check:
+    """Форма абзацев: полнота ничего не говорит о том, что абзацы собраны. Если строки не
+    склеились (две колонки, странная вёрстка), абзацы кончаются посреди предложения или
+    переносом «ре-». Код, списки, подписи и короткие строки (< 40 знаков) не считаются."""
+    paras = [
+        p.text.strip()
+        for p in pieces(book)
+        if p.kind == "para" and len(p.text.strip()) >= 40 and not p.text.lstrip().startswith("•")
+    ]
+    if len(paras) < 20:
+        return Check("форма абзацев", OK, f"абзацев для оценки мало ({len(paras)})")
+    broken = [t for t in paras if t[-1].isalpha() or t[-1] in ",-("]
+    hyph = [t for t in paras if re.search(r"[^\W\d_][-\u2010]$", t)]
+    rb, rh = len(broken) / len(paras), len(hyph) / len(paras)
+    status = WARN if rb > BROKEN_WARN or rh > HYPHEN_WARN else OK
+    return Check(
+        "форма абзацев",
+        status,
+        f"оборваны посреди предложения {rb:.0%}, кончаются переносом {rh:.1%}"
+        f" (из {len(paras)} абзацев)",
+        [f"…{t[-70:]}" for t in (hyph + broken)[:10]] if status != OK else [],
+    )
+
+
+def check_text_layer(doc: Doc) -> Check | None:
+    """Скан или испорченный текстовый слой: правилами не собрать — нужен OCR (этап 9)."""
+    st = doc.stats
+    if st.get("scanned"):
+        return Check("текстовый слой", FAIL, "скан без текстового слоя — нужна ветка OCR")
+    if st.get("garbled"):
+        return Check(
+            "текстовый слой",
+            FAIL,
+            f"текстовый слой испорчен (шрифты без Unicode) на {st.get('garbled_pages')} стр."
+            " — нужна ветка OCR",
+        )
+    return None
+
+
 def check_format(fb2_path: Path | None) -> Check:
     if fb2_path is None:
         return Check("формат FB2", OK, "файл не собирался — не проверялось")
@@ -519,7 +568,10 @@ def run(
     extra_dropped = extra_dropped or {}
     prov = check_provenance(doc, book, extra_dropped)
     cov, ext, metrics = check_coverage(doc, book, extra_dropped)
-    checks = [prov, cov, ext, check_toc(doc, book), check_notes(book), check_headers(doc, book)]
+    layer = check_text_layer(doc)
+    checks = [layer] if layer else []
+    checks += [prov, cov, ext, check_shape(book), check_toc(doc, book), check_notes(book)]
+    checks.append(check_headers(doc, book))
     if extra_dropped:
         reasons = Counter(extra_dropped.values())
         checks.append(

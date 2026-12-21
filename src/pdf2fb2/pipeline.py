@@ -12,7 +12,7 @@ from pdf2fb2.extract import Doc, extract
 from pdf2fb2.fb2 import write
 
 # версия этапа: меняется вместе с логикой — старый кэш тогда не используется
-EXTRACT_VERSION = "4"
+EXTRACT_VERSION = "6"
 
 
 def job_id(pdf: Path) -> str:

@@ -45,3 +45,17 @@ def test_naive_samples_book_is_complete(book_pdf):
     prov = next(c for c in report.checks if c.name == "происхождение")
     assert prov.status == checks.OK, report.markdown()
     assert report.metrics["coverage"] == 1.0
+
+
+def test_two_columns(twocol_pdf):
+    doc = extract(twocol_pdf)
+    book = build(doc, twocol_pdf).book
+    texts = [t for s in book.sections for t in paras(s)]
+    starts = [
+        t.split()[t.split().index(next(w for w in t.split() if w.startswith("Para")))]
+        for t in texts
+    ]
+    # 4 абзаца по тексту, Para01 продолжается в правой колонке (Para10 — его продолжение)
+    assert len(texts) == 3, texts
+    assert starts == ["Para00", "Para01", "Para11"], texts
+    assert "goes on" in texts[1] and "Para10" in texts[1]

@@ -62,7 +62,7 @@ W = 340  # ширина набора: строки выключены по ши�
 FILL = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do".split()
 
 
-def line(pg, y, segs, x=40, justify=True, size=10):
+def line(pg, y, segs, x=40, justify=True, size=10, width=None):
     """Строка из кусков (текст, кегль, подъём). «Полная» строка добирается словами-
     заполнителями в начале до ширины набора W — как строки внутри абзаца в книге."""
     segs = list(segs)
@@ -103,5 +103,27 @@ def notes_pdf(tmp_path: Path) -> Path:
     line(p3, 90, [("1", 6, 4), (" An endnote for the reference.", 10, 0)], x=52, justify=False)
     doc.set_toc([[1, "Chapter One", 1], [1, "Chapter Two", 2]])
     path = tmp_path / "notes.pdf"
+    doc.save(path)
+    return path
+
+
+@pytest.fixture
+def twocol_pdf(tmp_path: Path) -> Path:
+    """Две колонки по 2 абзаца; второй абзац левой колонки переходит в правую."""
+    doc = pymupdf.open()
+    pg = doc.new_page(width=420, height=600)
+    for col, x in enumerate((30, 220)):
+        y = 60
+        for k in range(2):
+            first = x + 10 if not (col == 1 and k == 0) else x  # продолжение — без отступа
+            y = line(pg, y, [(f"Para{col}{k} starts", 10, 0)], x=first, width=170 - (first - x))
+            for _ in range(4):
+                y = line(pg, y, [("middle words", 10, 0)], x=x, width=170)
+            last = "ends here." if not (col == 0 and k == 1) else "goes on"
+            if col == 0 and k == 1:
+                y = line(pg, y, [(last, 10, 0)], x=x, width=170)
+            else:
+                y = line(pg, y, [(last, 10, 0)], x=x, justify=False)
+    path = tmp_path / "twocol.pdf"
     doc.save(path)
     return path

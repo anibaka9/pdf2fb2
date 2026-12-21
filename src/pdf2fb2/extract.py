@@ -418,11 +418,30 @@ def _stats(doc: Doc) -> dict:
                 elif "a" <= ch.lower() <= "z":
                     lat += 1
     scanned = sum(p.scanned for p in doc.pages)
+    # испорченный слой: буквы есть, но почти не латиница/кириллица («²ÖÃÂÍÑÄ» — шрифт
+    # со своей кодировкой без ToUnicode). Греческие/математические — немного, не мешают.
+    good: Counter[int] = Counter()
+    alpha: Counter[int] = Counter()
+    for ln in doc.lines:
+        if ln.role != BODY:
+            continue
+        for ch in ln.text:
+            if ch == "\ufffd":  # глиф без Unicode
+                alpha[ln.page] += 1
+            elif ch.isalpha():
+                alpha[ln.page] += 1
+                lo = ch.lower()
+                if "a" <= lo <= "z" or "а" <= lo <= "я" or lo == "ё":
+                    good[ln.page] += 1
+    garbled = sum(1 for p, n in alpha.items() if n >= 50 and good[p] / n < 0.6)
+    text_pages = sum(1 for n in alpha.values() if n >= 50) or 1
     roles = Counter(ln.role for ln in doc.lines)
     return {
         "pages": len(doc.pages),
         "scanned_pages": scanned,
         "scanned": scanned > len(doc.pages) / 2,
+        "garbled_pages": garbled,
+        "garbled": garbled > 0.3 * text_pages,
         "body_size": sizes.most_common(1)[0][0] if sizes else 0,
         "body_font": fonts.most_common(1)[0][0] if fonts else "",
         "sizes": [[s, n] for s, n in sizes.most_common(12)],

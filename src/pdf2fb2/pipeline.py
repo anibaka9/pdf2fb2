@@ -10,7 +10,7 @@ from pdf2fb2 import checks
 from pdf2fb2.build import build
 from pdf2fb2.extract import Doc, extract
 from pdf2fb2.fb2 import write
-from pdf2fb2.ocr import ocr_doc, pages_to_ocr
+from pdf2fb2.ocr import finish, ocr_doc, pages_to_ocr
 
 # версия этапа: меняется вместе с логикой — старый кэш тогда не используется
 EXTRACT_VERSION = "9"
@@ -49,7 +49,9 @@ class Job:
         meta = cache.with_suffix(".check.json")
         if cache.exists() and meta.exists() and not force:
             c = json.loads(meta.read_text(encoding="utf-8"))
-            return Doc.load(cache), checks.Check(**c)
+            doc = Doc.load(cache)
+            finish(doc)  # правила после распознавания могли измениться — OCR не повторяем
+            return doc, checks.Check(**c)
         res = ocr_doc(doc, self.pdf, client)
         if client is None:
             status, summary = checks.WARN, f"{len(res.pages)} стр. только tesseract (без VLM)"

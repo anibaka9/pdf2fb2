@@ -78,3 +78,13 @@ def test_scan_page_with_tesseract_only(scan_text_pdf, tmp_path):
     built = build(doc, scan_text_pdf)
     report = checks.run(doc, built.book, extra_dropped=built.dropped)
     assert all(c.status != checks.FAIL for c in report.checks), report.markdown()
+
+
+def test_inner_hyphens_joined():
+    from pdf2fb2.ocr import _inner_hyphens
+
+    lines, _ = merge_lines(0, TESS, None)
+    lines[0].spans[0].text = "Въ 1817 году я былъ по- сланъ, мір- системы и Тол- стой, А- Б"
+    lines[1].spans[0].text = "мір-системы бывают"
+    _inner_hyphens(lines)
+    assert lines[0].text == "Въ 1817 году я былъ посланъ, мір-системы и Толстой, А- Б"

@@ -264,7 +264,83 @@ def ocr_doc(doc: Doc, pdf_path: Path, client: Client | None, workers: int = 6) -
         page.ocr = "vlm" if client is not None else "tesseract"
         page.chars = sum(len(ln.text.strip()) for ln in new[pno])
     doc.lines.sort(key=lambda ln: ln.id)
+    finish(doc)
+    return res
+
+
+def _sizes(lines: list[Line]) -> None:
+    """Кегль строк страницы по плотности знаков: при одном шрифте знаков на пункт ширины
+    поровну, а высота строки на скане врёт (перекос делает строку «выше»). Строки с обычной
+    плотностью (0.7–1.6 медианы: так разбросаны обычные строки сканов Киселёва, 5–95%) —
+    основной кегль страницы; реже знаки — крупнее (заголовок), чаще —
+    мельче (сноска). Короткие строки — по высоте."""
+    heights = [ln.bbox[3] - ln.bbox[1] for ln in lines]
+    if not heights:
+        return
+    h = statistics.median(heights)
+    dens = {
+        ln.id: len(ln.text.strip()) / (ln.bbox[2] - ln.bbox[0])
+        for ln in lines
+        if len(ln.text.strip()) >= 15 and ln.bbox[2] - ln.bbox[0] > 20
+    }
+    med = statistics.median(dens.values()) if dens else 0.0
+    for ln in lines:
+        hh = ln.bbox[3] - ln.bbox[1]
+        if ln.id in dens and med:
+            r = med / dens[ln.id]
+            size = h * 0.8 * (1.0 if 0.7 <= r <= 1.6 else r)
+        else:
+            size = (h if 0.75 * h <= hh <= 1.3 * h else hh) * 0.8
+        for sp in ln.spans:
+            sp.size = round(max(4.0, size), 1)
+
+
+_INNER = re.compile(r"(\w+)- (\w+)")
+
+
+def _inner_hyphens(lines: list[Line]) -> None:
+    """«при- шла» внутри строки: перенос VLM, а строки tesseract разбиты иначе. Склеиваем,
+    дефис оставляем, только если дефисная форма в документе встречается, а слитная — нет."""
+    vocab: dict[str, int] = {}
+    for ln in lines:
+        for w in re.findall(r"\w+(?:-\w+)*", ln.text.lower()):
+            vocab[w] = vocab.get(w, 0) + 1
+
+    def fix(m: re.Match[str]) -> str:
+        a, b = m[1], m[2]
+        if not b[:1].islower():
+            return m[0]
+        joined, hyph = (a + b).lower(), f"{a}-{b}".lower()
+        return f"{a}-{b}" if vocab.get(hyph) and not vocab.get(joined) else a + b
+
+    for ln in lines:
+        for sp in ln.spans:
+            if "- " in sp.text:
+                sp.text = _INNER.sub(fix, sp.text)
+
+
+def finish(doc: Doc) -> None:
+    """Общий кегль распознанных страниц и заново роли (колонтитулы, номера страниц).
+
+    Кегль OCR — по высоте строки, а масштаб сканов от страницы к странице чуть разный:
+    «обычная» высота страницы приводится к общей медиане, иначе каждая граница страницы —
+    «смена кегля» и разрыв абзаца. Повторный вызов ничего не меняет."""
+    pages = {p.index for p in doc.pages if p.ocr}
+    by_page: dict[int, list[Line]] = {}
+    for ln in doc.lines:
+        if ln.page in pages:
+            by_page.setdefault(ln.page, []).append(ln)
+    for lns in by_page.values():
+        _sizes(lns)
+    _inner_hyphens([ln for lns in by_page.values() for ln in lns])
+    meds = {p: statistics.median(ln.spans[0].size for ln in lns) for p, lns in by_page.items()}
+    if meds:
+        common = statistics.median(meds.values())
+        for p, lns in by_page.items():
+            k = common / meds[p] if meds[p] else 1.0
+            for ln in lns:
+                for sp in ln.spans:
+                    sp.size = round(sp.size * k, 1)
     for ln in doc.lines:
         ln.role = BODY
     analyze(doc)
-    return res

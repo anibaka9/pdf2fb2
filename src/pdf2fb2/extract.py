@@ -441,12 +441,17 @@ def _mark_running(doc: Doc, by_page: dict[int, list[Line]]) -> None:
         ys: Counter[int] = Counter(round(ln.bbox[1] / 2) for ln in lines)
         mode = ys.most_common(1)[0][0] * 2
         h = statistics.median(doc.pages[ln.page].height for ln in lines)
-        hits = [ln for ln in lines if abs(ln.bbox[1] - mode) <= 0.015 * h]
+        # скан «гуляет» по высоте и кегль по OCR приблизителен — допуски шире
+        ocr = sum(1 for ln in lines if doc.pages[ln.page].ocr) > len(lines) / 2
+        # кегль OCR — оценка (по плотности знаков, а колонтитул бывает вразрядку): не фильтр
+        ytol, stol = (0.04, 1e9) if ocr else (0.015, 0.0)
+        hits = [ln for ln in lines if abs(ln.bbox[1] - mode) <= ytol * h]
         if not hits:
             continue
         # и тем же кеглем: «Глава 1» крупным шрифтом на месте колонтитула — заголовок главы
         size = Counter(ln.size for ln in hits).most_common(1)[0][0]
-        hits = [ln for ln in hits if abs(ln.size - size) <= 0.6]
+        stol = max(0.6, stol * size)
+        hits = [ln for ln in hits if abs(ln.size - size) <= stol]
         if len({ln.page for ln in hits}) < 0.3 * n_pages:
             continue
         for ln in hits:
@@ -457,8 +462,8 @@ def _mark_running(doc: Doc, by_page: dict[int, list[Line]]) -> None:
             if (
                 e == edge
                 and ln.role == BODY
-                and abs(ln.bbox[1] - mode) <= 0.015 * h
-                and abs(ln.size - size) <= 0.6
+                and abs(ln.bbox[1] - mode) <= ytol * h
+                and abs(ln.size - size) <= stol
             ):
                 ln.role = HEADER
 

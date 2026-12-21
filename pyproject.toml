@@ -1,0 +1,33 @@
+[project]
+name = "pdf2fb2"
+version = "0.1.0"
+description = "PDF → FB2 без потерь: код извлекает и проверяет, LLM только правит"
+readme = "README.md"
+authors = [{ name = "Aleskei Budkin" }]
+requires-python = ">=3.13"
+dependencies = [
+    "lxml>=6.2.1",
+    "pymupdf>=2.3",
+]
+
+[project.scripts]
+pdf2fb2 = "pdf2fb2.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

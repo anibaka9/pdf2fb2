@@ -11,4 +11,4 @@
 | `docs/decisions.md` | Журнал решений: почему так |
 | `CLAUDE.md` | Правила работы для Claude в этом репозитории |
 
-Статус: проектирование, кода ещё нет.
+Статус: каркас (CLI `uv run pdf2fb2 convert in.pdf -o out.fb2`, этапы в работе — см. `docs/plan.md`).

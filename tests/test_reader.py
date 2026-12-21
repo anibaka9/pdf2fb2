@@ -118,3 +118,34 @@ def test_report_links():
     assert doc.xpath("//li/strong")[0].text == "покрытие"
     assert len(doc.xpath("//li/ul/li")) == 4
     assert "x &lt; y" in page
+
+
+def test_report_html_with_explanations(book_pdf):
+    """Настоящий отчёт: пояснения под проверками не рвут список, «## …» — заголовок."""
+    from pdf2fb2 import checks
+    from pdf2fb2.book import Book, Section
+    from pdf2fb2.extract import extract
+
+    doc = extract(book_pdf)
+    book = Book("t", "en", sections=[Section(content=[para("x", doc.lines[0].id)])])
+    md = checks.run(doc, book).markdown()
+    page = html.fromstring(report_html(md, {"page-1"}, "Книга"))
+    top = page.xpath("/html/body/ul[1]/li")
+    assert len(top) == len(checks.run(doc, book).checks)
+    assert all(li.xpath(".//em") for li in top)
+    assert page.xpath("//h2")[0].text == "Чего отчёт не проверяет"
+    assert len(page.xpath("/html/body/ul[2]/li")) == len(checks.NOT_CHECKED)
+
+
+def test_unsafe_links_are_text(tmp_path):
+    from pdf2fb2.book import Link
+
+    book = Book("t", "en", sections=[Section(content=[Para([
+        Link("javascript:alert(1)", [Text("злая")]), Text(" "),
+        Link("https://example.org", [Text("добрая")]),
+    ])])])  # fmt: skip
+    write(book, tmp_path / "b.fb2")
+    render(tmp_path / "b.fb2", tmp_path / "out")
+    page = (tmp_path / "out" / "index.html").read_text("utf-8")
+    assert "javascript:" not in page and "злая" in page
+    assert 'href="https://example.org"' in page

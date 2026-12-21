@@ -22,7 +22,8 @@ FB = "{http://www.gribuser.ru/xml/fictionbook/2.0}"
 HREF = "{http://www.w3.org/1999/xlink}href"
 _SAFE_ID = re.compile(r"^[\w.\-]+$")
 _PAGE = re.compile(r"^page-(\d+)$")
-VERSION = "1"  # меняется вместе с разметкой — старые страницы перерисовываются
+_SAFE_HREF = re.compile(r"^(#|https?:|mailto:|ftp:)", re.I)
+VERSION = "2"  # меняется вместе с разметкой — старые страницы перерисовываются
 
 CSS = """
 body { font: 18px/1.55 Georgia, 'PT Serif', serif; max-width: 42em; margin: 2em auto;
@@ -101,10 +102,12 @@ class _Render:
                 self.w(f'<a class="note" href="#{html.escape(nid)}"{attr}><sup>')
                 self.inline(el)
                 self.w("</sup></a>")
-            else:
+            elif _SAFE_HREF.match(href):
                 self.w(f'<a href="{html.escape(href)}">')
                 self.inline(el)
                 self.w("</a>")
+            else:  # javascript: и прочие схемы из PDF — только текст
+                self.inline(el)
         elif t == "image":
             self.img(el, inline=True)
         else:  # неизвестное — только текст
@@ -405,14 +408,25 @@ def report_html(md: str, ids: set[str], title: str = "") -> str:
     body: list[str] = []
     items: list[tuple[int, str]] = []
     for line in md.splitlines() + [""]:
+        line = line.rstrip()  # два пробела в конце — перенос строки Markdown
         m = re.match(r"^( *)- (.*)$", line)
         if m:
             items.append((len(m[1]) // 2 + 1, _md_inline(m[2], ids)))
             continue
+        cont = re.match(r"^ {2,}(\S.*)$", line)
+        if cont and items:  # продолжение пункта: пояснение к проверке
+            text = cont[1]
+            em = re.fullmatch(r"_(.+)_", text)
+            text = f"<em>{_md_inline(em[1], ids)}</em>" if em else _md_inline(text, ids)
+            level, item = items[-1]
+            items[-1] = (level, f"{item}<br>{text}")
+            continue
         if items:
             body.append(_nested(items))
             items = []
-        if line.startswith("# "):
+        if line.startswith("## "):
+            body.append(f"<h2>{_md_inline(line[3:], ids)}</h2>")
+        elif line.startswith("# "):
             body.append(f"<h1>{_md_inline(line[2:], ids)}</h1>")
         elif line.strip():
             body.append(f"<p>{_md_inline(line, ids)}</p>")

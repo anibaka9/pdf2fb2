@@ -1,6 +1,9 @@
 """Этапы 12 и 13: прогресс задания и название с авторами сразу после загрузки."""
 
+import shutil
+
 import pymupdf
+import pytest
 from test_llm_stages import FakeClient
 
 from pdf2fb2.client import progress_text
@@ -94,6 +97,7 @@ def test_final_profile_is_same_request(tmp_path, book_pdf):
     assert len(client.prompts) == 2 and client.prompts[0] == client.prompts[1]
 
 
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="нет tesseract")
 def test_quick_scan_uses_few_ocr_pages(tmp_path, scan_pdf, monkeypatch):
     import pdf2fb2.pipeline as pipeline
 

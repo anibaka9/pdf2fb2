@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+/work/
+/out/
+*.pdf
+*.fb2
+!tests/fixtures/**
+.env
+*.key

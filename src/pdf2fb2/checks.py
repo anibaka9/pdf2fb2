@@ -98,6 +98,8 @@ def _inline_text(inlines: list[Inline]) -> str:
         match x:
             case NoteRef():
                 pass
+            case Styled(style="sup", children=c):
+                out.append(f" {_inline_text(c)} ")
             case Styled(children=c) | Link(children=c):
                 out.append(_inline_text(c))
             case _:
@@ -151,8 +153,11 @@ def section_titles(book: Book) -> list[str]:
     out: list[str] = []
 
     def walk(s: Section) -> None:
-        if s.title:
+        # заголовок из нескольких абзацев («Глава 1» / «Экскурс…», «Название» / «Автор») —
+        # каждый абзац отдельно и все вместе: закладки бывают и так, и так
+        if len(s.title) > 1:
             out.append(" ".join(_inline_text(p.inlines) for p in s.title))
+        out.extend(_inline_text(p.inlines) for p in s.title)
         for b in s.content:
             if isinstance(b, Section):
                 walk(b)
@@ -224,26 +229,56 @@ def words(s: str) -> list[str]:
     return _WORD.findall(norm_text(s))
 
 
-def _line_tokens(lines: list[Line]) -> list[list[str]]:
-    """Слова строк страницы. Перенос в конце строки даёт два варианта: «вооб|ще» → «вообще»
-    или «по|видимому» (если в книге дефис сохранён). Вариант — список альтернатив через «|»."""
-    out: list[list[str]] = []
-    carry: str | None = None
+_OPTIONAL = "\x00"
+
+
+def _optional_labels(text: str) -> tuple[str, list[str]]:
+    """Вынуть из текста надстрочные метки (помечены \x00): их слова необязательны —
+    маркер сноски в книге становится ссылкой (без текста), а степень x² остаётся <sup>."""
+    labels = re.findall(r"\x00(\S+)", text)
+    return re.sub(r"\x00\S+", " ", text), [w for lb in labels for w in words(lb)]
+
+
+_LABEL = re.compile(r"^\s*(\d{1,3}|\*{1,3}|[†‡§])\s*$")
+
+
+def _line_text(ln: Line) -> str:
+    """Текст строки для сверки: надстрочные метки сносок выкинуты (в книге это ссылки),
+    прочий надстрочный текст отделён пробелами (в книге он в <sup>)."""
+    out: list[str] = []
+    for s in ln.spans:
+        sup = bool(s.flags & 1) or s.size < 0.8 * ln.size
+        if sup and _LABEL.match(s.text):
+            out.append(f" \x00{s.text.strip()} ")  # метка: в книге ссылка или <sup>
+        elif sup:
+            out.append(f" {s.text} ")
+        else:
+            out.append(s.text)
+    return "".join(out)
+
+
+def _line_tokens(lines: list[Line]) -> list[tuple[int, list[str]]]:
+    """Слова подряд идущих строк: (страница, варианты). Перенос в конце строки даёт два
+    варианта: слитный «вообще» и раздельный «по|видимому» (если в книге дефис сохранён)."""
+    out: list[tuple[int, list[str]]] = []
+    carry: tuple[int, str] | None = None
     for ln in lines:
-        text = ln.text.rstrip()
+        text, opt = _optional_labels(_line_text(ln))
+        text = text.rstrip()
+        out.extend((ln.page, [_OPTIONAL + w]) for w in opt)
         ws = words(text)
         if carry is not None and ws:
-            out.append([carry + ws[0], f"{carry}|{ws[0]}"])
+            out.append((carry[0], [carry[1] + ws[0], f"{carry[1]}|{ws[0]}"]))
             ws = ws[1:]
             carry = None
         elif carry is not None:
-            out.append([carry])
+            out.append((carry[0], [carry[1]]))
             carry = None
         if ws and text and text[-1] in _HYPHENS and len(text) > 1 and text[-2].isalpha():
-            carry = ws.pop()
-        out.extend([w] for w in ws)
+            carry = (ln.page, ws.pop())
+        out.extend((ln.page, [w]) for w in ws)
     if carry is not None:
-        out.append([carry])
+        out.append((carry[0], [carry[1]]))
     return out
 
 
@@ -299,33 +334,47 @@ def check_coverage(
     # Три прохода: однозначные слова всего документа; переносы раздельно («по|видимому» —
     # части остаются в пуле, только если в книге дефис сохранён); переносы слитно. Иначе
     # жадный слитный вариант заберёт чужое слово («воз|можно» съест «возможно» из «не|возможно»).
-    pages: list[tuple[int, list[list[str]]]] = []
-    for pno, lines in sorted(doc.page_lines().items()):
-        keep = [
-            ln
-            for ln in lines
-            if ln.role not in DROPPED and ln.id not in extra_dropped and ln.id not in in_images
-        ]
-        pages.append((pno, _line_tokens(keep)))
-    hit: dict[tuple[int, int], bool] = {}
-    for pi, (_, toks) in enumerate(pages):
-        for ti, opts in enumerate(toks):
-            if len(opts) == 1:
-                hit[(pi, ti)] = _take(pool, opts)
+    # порядок строк для склейки переносов — как в книге (абзац может перейти через страницу
+    # и сноски); строки, которых в книге нет, — по порядку страниц
+    by_id = {ln.id: ln for ln in doc.lines}
+    keep = {
+        ln.id
+        for ln in doc.lines
+        if ln.role not in DROPPED and ln.id not in extra_dropped and ln.id not in in_images
+    }
+    groups: list[list[Line]] = []
+    used: set[str] = set()
+    for p in pieces(book):
+        seq = [by_id[i] for i in p.sources if i in keep and i not in used]
+        used.update(ln.id for ln in seq)
+        if seq:
+            groups.append(seq)
+    rest: dict[int, list[Line]] = {}
+    for ln in doc.lines:
+        if ln.id in keep and ln.id not in used:
+            rest.setdefault(ln.page, []).append(ln)
+    groups += list(rest.values())
+    toks = [t for g in groups for t in _line_tokens(g)]
+    hit = [False] * len(toks)
+    for ti, (_, opts) in enumerate(toks):
+        if len(opts) == 1 and not opts[0].startswith(_OPTIONAL):
+            hit[ti] = _take(pool, opts)
+    for _, opts in toks:  # необязательные метки — из того, что осталось
+        if opts[0].startswith(_OPTIONAL):
+            _take(pool, [opts[0][1:]])
     for variant in (1, 0):  # сначала раздельный вариант переноса, потом слитный
-        for pi, (_, toks) in enumerate(pages):
-            for ti, opts in enumerate(toks):
-                if len(opts) > 1 and not hit.get((pi, ti)):
-                    hit[(pi, ti)] = _take(pool, [opts[variant]])
-    per_page: list[tuple[int, int, int]] = []  # (страница, найдено, всего) — в буквах
-    for pi, (pno, toks) in enumerate(pages):
-        found = total = 0
-        for ti, opts in enumerate(toks):
-            n = len(opts[0].replace("|", ""))
-            total += n
-            found += n if hit[(pi, ti)] else 0
-        if total:
-            per_page.append((pno, found, total))
+        for ti, (_, opts) in enumerate(toks):
+            if len(opts) > 1 and not hit[ti]:
+                hit[ti] = _take(pool, [opts[variant]])
+    acc: dict[int, list[int]] = {}
+    for ti, (pno, opts) in enumerate(toks):
+        if opts[0].startswith(_OPTIONAL):
+            continue
+        n = len(opts[0].replace("|", ""))
+        a = acc.setdefault(pno, [0, 0])
+        a[1] += n
+        a[0] += n if hit[ti] else 0
+    per_page = [(p, f, t) for p, (f, t) in sorted(acc.items()) if t]  # в буквах
     found = sum(f for _, f, _ in per_page)
     total = sum(t for _, _, t in per_page) or 1
     ratio = found / total
@@ -376,7 +425,7 @@ def check_toc(doc: Doc, book: Book) -> Check:
             else:
                 order.append(f"не по порядку: «{t.title}»")
             continue
-        pos = hit + 1
+        pos = hit  # соседние закладки могут лечь в один заголовок («Название» + «Автор»)
     n = len(doc.toc)
     status = OK
     if missing or order:
@@ -398,8 +447,10 @@ def _find_title(titles: list[str], want: str, start: int) -> int | None:
         t = titles[i]
         if not t:
             continue
-        if want == t or want in t or (len(t) > 8 and t in want):
+        if want == t or (want in t and len(want) >= 0.5 * len(t)):
             return i
+        if t in want and len(t) >= 0.6 * len(want):
+            return i  # «Глава 1» + «Экскурс…» в закладке, заголовок — одна из частей
         if SequenceMatcher(None, want, t).ratio() > 0.85:
             return i
     return None
@@ -432,9 +483,11 @@ def check_headers(doc: Doc, book: Book) -> Check:
         for p in pieces(book)
         if p.kind in ("para", "subtitle") and p.text and norm_key(p.text) in keys
     ]
+    # название статьи на её первой странице совпадает с колонтитулом — это нормально;
+    # подозрительно, только если таких абзацев много (колонтитул не распознан как колонтитул)
     return Check(
         "колонтитулы",
-        WARN if leaked else OK,
+        WARN if len(leaked) > max(5, 0.05 * len(doc.pages)) else OK,
         f"выброшено {sum(ln.role == HEADER for ln in doc.lines)}; в тексте осталось {len(leaked)}",
         [f"«{t}»" for t in leaked],
     )

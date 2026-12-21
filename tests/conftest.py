@@ -54,3 +54,54 @@ def scan_pdf(tmp_path: Path) -> Path:
     path = tmp_path / "scan.pdf"
     doc.save(path)
     return path
+
+
+W = 340  # ширина набора: строки выключены по ширине, как в книгах
+
+
+FILL = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do".split()
+
+
+def line(pg, y, segs, x=40, justify=True, size=10):
+    """Строка из кусков (текст, кегль, подъём). «Полная» строка добирается словами-
+    заполнителями в начале до ширины набора W — как строки внутри абзаца в книге."""
+    segs = list(segs)
+    if justify:
+        k = 0
+        while sum(pymupdf.get_text_length(t, "tiro", sz) for t, sz, _ in segs) < W - (x - 40) - 8:
+            segs[0] = (FILL[k % len(FILL)] + " " + segs[0][0], segs[0][1], segs[0][2])
+            k += 1
+    cx = x
+    for t, sz, rise in segs:
+        pg.insert_text((cx, y - rise), t, fontsize=sz, fontname="tiro")
+        cx += pymupdf.get_text_length(t, "tiro", sz)
+    return y + size * 1.4
+
+
+@pytest.fixture
+def notes_pdf(tmp_path: Path) -> Path:
+    """Глава по закладке, абзац через страницу с переносом, сноска внизу стр. 1 с надстрочным
+    маркером, степень x^2, концевые примечания с заголовком NOTES на стр. 3."""
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=420, height=600)
+    p1.insert_text((40, 60), "Chapter One", fontsize=16, fontname="tibo")
+    y = line(p1, 100, [("The first paragraph starts here and it goes on", 10, 0)], x=52)
+    y = line(p1, y, [("for quite a while until it finally ends with a mark", 10, 0), ("1", 6, 4)])
+    y = line(p1, y, [("ending the paragraph.", 10, 0)], justify=False)
+    y = line(p1, y, [("A second paragraph mentions the square x", 10, 0), ("2", 6, 4)], x=52)
+    y = line(p1, y, [("and keeps going to the very end of the line con-", 10, 0)])
+    line(p1, 540, [("1", 6, 4), (" This is the footnote text.", 8, 0)], justify=False, size=8)
+    p2 = doc.new_page(width=420, height=600)
+    y = line(p2, 60, [("tinues on the next page and then stops.", 10, 0)], justify=False)
+    y = line(p2, y, [("Another paragraph begins here", 10, 0)], x=52)
+    y = line(p2, y, [("and runs over a full line of text", 10, 0)])
+    y = line(p2, y, [("with a reference", 10, 0), ("1", 6, 4)], justify=False)
+    p2.insert_text((40, 160), "Chapter Two", fontsize=16, fontname="tibo")
+    line(p2, 200, [("Text of the second chapter.", 10, 0)], x=52, justify=False)
+    p3 = doc.new_page(width=420, height=600)
+    p3.insert_text((40, 60), "NOTES", fontsize=10, fontname="tiro")
+    line(p3, 90, [("1", 6, 4), (" An endnote for the reference.", 10, 0)], x=52, justify=False)
+    doc.set_toc([[1, "Chapter One", 1], [1, "Chapter Two", 2]])
+    path = tmp_path / "notes.pdf"
+    doc.save(path)
+    return path

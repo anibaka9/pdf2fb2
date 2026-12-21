@@ -283,8 +283,39 @@ def analyze(doc: Doc) -> None:
         if not ln.text.strip():
             ln.role = BLANK
     _mark_running(doc, by_page)
-    doc.toc = [t for t in doc.toc if not _JUNK_TOC.search(t.title) and t.title]
+    # служебные закладки Word/InDesign и закладки без страницы назначения — не навигация
+    doc.toc = [t for t in doc.toc if not _JUNK_TOC.search(t.title) and t.title and t.page >= 0]
+    doc.toc = _drop_stray_duplicates(doc.toc)
     doc.stats = _stats(doc)
+
+
+def _drop_stray_duplicates(toc: list[TocEntry]) -> list[TocEntry]:
+    """Закладки склеенных PDF дублируются и указывают не туда (на стр. 1). Выбрасываем
+    закладку, если её страница выбивается из возрастающей последовательности (не входит в
+    наибольшую неубывающую подпоследовательность) и такая же закладка есть в другом месте."""
+    import bisect
+
+    pages = [t.page for t in toc]
+    # наибольшая неубывающая подпоследовательность (индексы)
+    tails: list[int] = []
+    tails_idx: list[int] = []
+    prev = [-1] * len(pages)
+    for i, p in enumerate(pages):
+        k = bisect.bisect_right(tails, p)
+        if k == len(tails):
+            tails.append(p)
+            tails_idx.append(i)
+        else:
+            tails[k] = p
+            tails_idx[k] = i
+        prev[i] = tails_idx[k - 1] if k else -1
+    keep: set[int] = set()
+    i = tails_idx[-1] if tails_idx else -1
+    while i >= 0:
+        keep.add(i)
+        i = prev[i]
+    seen = Counter((t.level, norm_key(t.title)) for t in toc)
+    return [t for i, t in enumerate(toc) if i in keep or seen[(t.level, norm_key(t.title))] < 2]
 
 
 def _edge_lines(lines: list[Line], k: int = 2) -> tuple[list[Line], list[Line]]:
@@ -344,7 +375,7 @@ def _mark_running(doc: Doc, by_page: dict[int, list[Line]]) -> None:
     for (edge, _), lines in groups.items():
         if len({ln.page for ln in lines}) >= min_rep:
             picked[edge] += lines
-    for lines in picked.values():
+    for edge, lines in picked.items():
         ys: Counter[int] = Counter(round(ln.bbox[1] / 2) for ln in lines)
         mode = ys.most_common(1)[0][0] * 2
         h = statistics.median(doc.pages[ln.page].height for ln in lines)
@@ -358,6 +389,16 @@ def _mark_running(doc: Doc, by_page: dict[int, list[Line]]) -> None:
             continue
         for ln in hits:
             ln.role = HEADER
+        # край подтверждён: колонтитул с названием текущего раздела (меняется каждые
+        # пару страниц, повторов мало) — та же высота, тот же кегль, у края
+        for ln, e in cand:
+            if (
+                e == edge
+                and ln.role == BODY
+                and abs(ln.bbox[1] - mode) <= 0.015 * h
+                and abs(ln.size - size) <= 0.6
+            ):
+                ln.role = HEADER
 
 
 def _stats(doc: Doc) -> dict:

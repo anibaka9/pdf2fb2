@@ -38,9 +38,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"нет файла: {args.pdf}", file=sys.stderr)
             return 2
         output = args.output or args.pdf.with_suffix(".fb2")
-        convert(args.pdf, output, work_root=args.work)
+        report = convert(args.pdf, output, work_root=args.work)
         print(output)
-        return 0
+        print(report.markdown())
+        return 0 if report.status != "fail" else 1
     if args.command == "inspect":
         import json
 

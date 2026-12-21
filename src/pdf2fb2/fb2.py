@@ -170,7 +170,7 @@ def normalize_section(s: Section) -> Section:
     """FB2 не позволяет смешивать в секции абзацы и подсекции: отрезки абзацев между
     подсекциями заворачиваются в секции без заголовка. Порядок и содержимое не меняются."""
     if not any(isinstance(c, Section) for c in s.content):
-        return s
+        return _lead_images(s)
     if all(isinstance(c, Section) for c in s.content):
         return Section(
             s.title,
@@ -183,14 +183,23 @@ def normalize_section(s: Section) -> Section:
     for c in s.content:
         if isinstance(c, Section):
             if run:
-                out.append(Section(content=run))
+                out.append(_lead_images(Section(content=run)))
                 run = []
             out.append(normalize_section(c))
         else:
             run.append(c)
     if run:
-        out.append(Section(content=run))
+        out.append(_lead_images(Section(content=run)))
     return Section(s.title, s.epigraphs, out, s.id)
+
+
+def _lead_images(s: Section) -> Section:
+    """После заголовка FB2 допускает одну картинку, а содержимое должно начинаться не с
+    картинки: перед второй картинкой подряд в начале секции ставим пустую строку."""
+    c = s.content
+    if len(c) >= 2 and isinstance(c[0], Image) and isinstance(c[1], Image):
+        return Section(s.title, s.epigraphs, [c[0], EmptyLine(), *c[1:]], s.id)
+    return s
 
 
 def _section(parent: etree._Element, s: Section) -> None:

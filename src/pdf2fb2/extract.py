@@ -12,10 +12,14 @@ import re
 import statistics
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import pymupdf
+
+# прогресс этапа: (сделано, всего) — для строки прогресса в сервисе
+Tick = Callable[[int, int], None]
 
 # Роли строк: какие правила их выбросили. Всё, что не в DROPPED, обязано попасть в книгу.
 BODY = "body"
@@ -154,16 +158,24 @@ class Doc:
 # --- извлечение ---------------------------------------------------------------
 
 
-def extract(pdf: Path) -> Doc:
+def extract(
+    pdf: Path, progress: Tick | None = None, max_pages: int | None = None, layout: bool = True
+) -> Doc:
     """Открыть PDF и собрать IR; роли и статистику проставляет `analyze`. Разметка страниц
-    моделью PyMuPDF (ONNX) сама занимает все ядра — страницы идут по очереди."""
+    моделью PyMuPDF (ONNX) сама занимает все ядра — страницы идут по очереди.
+
+    `max_pages` и `layout=False` — быстрый просмотр начала книги (этап 13: профиль сразу при
+    загрузке): только текстовый слой первых страниц, без модели разметки и таблиц."""
     doc = pymupdf.open(pdf)
     pages: list[Page] = []
     lines: list[Line] = []
-    for pno, pg in enumerate(doc):
-        info, lns = _page(pg, pno)
+    total = min(len(doc), max_pages) if max_pages else len(doc)
+    for pno in range(total):
+        info, lns = _page(doc[pno], pno, layout)
         pages.append(info)
         lines += lns
+        if progress:
+            progress(pno + 1, total)
     toc = [
         TocEntry(lvl, title.strip(), page - 1) for lvl, title, page, *_ in doc.get_toc(simple=False)
     ]
@@ -189,7 +201,7 @@ def _fix_meta(s: str) -> str:
     return swapped if _readable(swapped) >= 0.9 else s
 
 
-def _page(pg: pymupdf.Page, pno: int) -> tuple[Page, list[Line]]:
+def _page(pg: pymupdf.Page, pno: int, layout: bool = True) -> tuple[Page, list[Line]]:
     area = pg.rect.width * pg.rect.height or 1.0
     info = Page(pno, round(pg.rect.width, 2), round(pg.rect.height, 2), label=pg.get_label() or "")
     d = pg.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)
@@ -226,7 +238,7 @@ def _page(pg: pymupdf.Page, pno: int) -> tuple[Page, list[Line]]:
             lines.append(line)
     info.image_cover = round(min(1.0, covered / area), 3)
     info.figures = [_r(r) for r in _figure_regions(pg)]
-    if info.chars >= 30:
+    if info.chars >= 30 and layout:
         info.layout = _layout(pg)
         info.tables = _table_grids(pg)  # find_tables берёт разметку, уже посчитанную выше
     return info, lines
@@ -370,9 +382,10 @@ def analyze(doc: Doc) -> None:
     doc.stats = _stats(doc)
 
 
+# с запасом на ошибки tesseract: «цифровая коиия книги, хранящейся для иотомков»
 _GOOGLE_NOTICE = re.compile(
-    r"digital copy of a book that was preserved for generations|"
-    r"цифровая копия книги, хранящейся для потомков",
+    r"digital\s+copy\s+of\s+a\s+book\s+that\s+was\s+preserved\s+for\s+generations|"
+    r"цифровая\s+ко\w{1,2}ия\s+книги,?\s+хранящейся\s+для\s+\w{0,2}отомков",
     re.I,
 )
 

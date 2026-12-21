@@ -16,9 +16,50 @@ from pathlib import Path
 POLL = 10.0  # с между опросами
 
 
+# единица счёта этапа: страницы или запросы к модели
+UNITS = {"разметка": "стр.", "распознавание": "стр.", "вычитка": "запрос"}
+
+
+def _duration(sec: float) -> str:
+    if sec < 60:
+        return "меньше минуты"
+    m = round(sec / 60)
+    return f"~{m} мин" if m < 60 else f"~{m // 60} ч {m % 60:02d} мин"
+
+
+def progress_text(stage: str, done: int, total: int, eta: float) -> str:
+    """«разметка, стр. 120 из 400, ещё ~3 мин» — для страницы сервиса и `submit`."""
+    out = stage
+    if total:
+        unit = UNITS.get(stage)
+        out += f", {unit} {done} из {total}" if unit else f", {done} из {total}"
+        if eta >= 0 and done < total:
+            out += f", ещё {_duration(eta)}"
+    return out
+
+
 def _get(url: str) -> bytes:
     with urllib.request.urlopen(url, timeout=60) as r:
         return r.read()
+
+
+def _show(job: dict, shown: dict) -> None:
+    """Название — как только нашлось, прогресс — когда изменился."""
+    title = " — ".join(x for x in (job.get("authors"), job.get("title")) if x)
+    if title and title != shown["title"]:
+        shown["title"] = title
+        print(f"книга: {title}", flush=True)
+    if job["status"] == "queued":
+        line = "в очереди"
+    elif job["status"] == "running" and job.get("stage"):
+        line = progress_text(
+            job["stage"], job.get("done", 0), job.get("total", 0), job.get("eta", -1)
+        )
+    else:
+        return
+    if line != shown["progress"]:
+        shown["progress"] = line
+        print(line, flush=True)
 
 
 def submit(pdf: Path, server: str, output: Path | None, timeout: int) -> int:
@@ -39,6 +80,7 @@ def submit(pdf: Path, server: str, output: Path | None, timeout: int) -> int:
         return 3
     print(f"задание {job['id']}: {job['status']}", flush=True)
     deadline = time.monotonic() + timeout
+    shown = {"title": "", "progress": ""}
     while job["status"] in ("queued", "running"):
         if time.monotonic() > deadline:
             print(f"не дождался за {timeout} с; статус — {base}", file=sys.stderr)
@@ -46,6 +88,7 @@ def submit(pdf: Path, server: str, output: Path | None, timeout: int) -> int:
         time.sleep(POLL)
         jobs = json.loads(_get(base + "api/jobs"))
         job = next((j for j in jobs if j["id"] == job["id"]), job)
+        _show(job, shown)
     if job["status"] != "done":
         print(f"ошибка: {job.get('error')}", file=sys.stderr)
         return 1

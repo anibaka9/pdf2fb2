@@ -4,7 +4,7 @@
 снимает префикс пути (`/pdf2fb2/…` → `/…`), поэтому все ссылки на страницах — относительные.
 
 Данные (`--data`, в контейнере `/data`):
-    jobs/<id>.json       задание: имя, статус, итог проверок, ошибка
+    jobs/<id>.json       задание: имя, статус, этап и прогресс, итог проверок, ошибка
     inbox/<id>.pdf       загруженный PDF
     books/<id>.fb2       результат, рядом <id>.report.md
     work/                кэш этапов конвейера
@@ -28,6 +28,8 @@ from pathlib import Path
 
 from lxml import etree
 
+from pdf2fb2.client import progress_text
+
 MAX_UPLOAD = 512 * 1024 * 1024  # 512 МБ
 _ID = re.compile(r"^[0-9a-f]{16}$")
 FB2_NS = "{http://www.gribuser.ru/xml/fictionbook/2.0}"
@@ -45,6 +47,13 @@ class JobInfo:
     title: str = ""
     authors: str = ""
     error: str = ""
+    profiled: bool = False  # название и авторы по началу книги уже искали
+    # прогресс идущего задания: этап, сделано из всего (страниц или запросов к модели),
+    # оценка оставшегося времени этапа в секундах (-1 — пока не оценить)
+    stage: str = ""
+    done: int = 0
+    total: int = 0
+    eta: float = -1
 
 
 class Store:
@@ -63,6 +72,22 @@ class Store:
             tmp = p.with_suffix(".tmp")
             tmp.write_text(json.dumps(asdict(job), ensure_ascii=False, indent=1), "utf-8")
             tmp.replace(p)
+
+    def update(self, job_id: str, when=None, **fields) -> JobInfo | None:
+        """Поменять поля задания: перечитать, изменить, записать — под замком. Задание пишут
+        два потока (профиль при загрузке и сборка), целиком сохранять нельзя: затрут друг друга.
+        `when(job)` — условие, проверяемое под тем же замком."""
+        with self.lock:
+            job = self.get(job_id)
+            if job is None or (when is not None and not when(job)):
+                return None
+            for k, v in fields.items():
+                setattr(job, k, v)
+            p = self.path("jobs", job.id, ".json")
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(asdict(job), ensure_ascii=False, indent=1), "utf-8")
+            tmp.replace(p)
+            return job
 
     def get(self, job_id: str) -> JobInfo | None:
         p = self.path("jobs", job_id, ".json")
@@ -103,6 +128,70 @@ def _fb2_meta(path: Path) -> tuple[str, str]:
 # --- очередь ---------------------------------------------------------------------------
 
 
+class Tracker:
+    """Прогресс конвейера -> поля задания. Пишет не чаще раза в секунду (кроме смены этапа);
+    оставшееся время этапа — по средней скорости с его начала."""
+
+    def __init__(self, store: Store, job_id: str, every: float = 1.0) -> None:
+        self.store, self.job_id, self.every = store, job_id, every
+        self.stage = ""
+        self.t0 = self.last = 0.0
+
+    def __call__(self, stage: str, done: int, total: int) -> None:
+        now = time.monotonic()
+        if stage != self.stage:
+            self.stage, self.t0 = stage, now
+        elif now - self.last < self.every and done < total:
+            return
+        self.last = now
+        eta = (now - self.t0) / done * (total - done) if done and total else -1
+        self.store.update(
+            self.job_id, stage=stage, done=done, total=total, eta=round(eta, 1) if eta >= 0 else -1
+        )
+
+
+class Profiler(threading.Thread):
+    """Название и авторы через секунды после загрузки, не дожидаясь очереди сборки: начало
+    книги без модели разметки + один запрос к модели (сборка потом возьмёт его из кэша)."""
+
+    def __init__(self, store: Store, llm: bool = True) -> None:
+        super().__init__(daemon=True)
+        self.store = store
+        self.llm = llm
+        self.q: queue.Queue[str] = queue.Queue()
+        for job in sorted(store.all(), key=lambda j: j.added):
+            if not job.profiled and job.status in ("queued", "running"):
+                self.q.put(job.id)
+
+    def submit(self, job_id: str) -> None:
+        self.q.put(job_id)
+
+    def run(self) -> None:
+        while True:
+            self.process(self.q.get())
+
+    def process(self, job_id: str) -> None:
+        from pdf2fb2.pipeline import quick_info
+
+        job = self.store.get(job_id)
+        if job is None or job.profiled or job.status in ("done", "failed"):
+            return
+        try:
+            title, authors = quick_info(
+                self.store.path("inbox", job_id, ".pdf"), self.store.root / "work", llm=self.llm
+            )
+        except Exception:  # noqa: BLE001 — без раннего профиля задание всё равно соберётся
+            traceback.print_exc()
+            title = authors = ""
+        fields: dict = {"profiled": True}
+        if title:
+            fields["title"] = title
+        if authors:
+            fields["authors"] = authors
+        # сборка успела раньше — её название из FB2 точнее
+        self.store.update(job_id, when=lambda j: j.status != "done", **fields)
+
+
 class Worker(threading.Thread):
     """Одно задание за раз: этапы и так занимают все ядра."""
 
@@ -132,29 +221,34 @@ class Worker(threading.Thread):
     def process(self, job: JobInfo) -> None:
         from pdf2fb2.pipeline import convert
 
-        job.status = "running"
-        self.store.save(job)
+        self.store.update(job.id, status="running", stage="", done=0, total=0, eta=-1)
         start = time.monotonic()
         out = self.store.path("books", job.id, ".fb2")
+        fields: dict = {}
         try:
             report = convert(
                 self.store.path("inbox", job.id, ".pdf"),
                 out,
                 work_root=self.store.root / "work",
                 llm=self.llm,
+                progress=Tracker(self.store, job.id),
             )
-            job.report = report.status
-            job.title, job.authors = _fb2_meta(out)
-            job.status = "done"
+            title, authors = _fb2_meta(out)
+            fields = {"report": report.status, "title": title, "authors": authors}
+            fields["status"] = "done"
         except Exception as e:  # noqa: BLE001 — задание падает, сервис живёт
-            job.status = "failed"
-            job.error = f"{type(e).__name__}: {e}"
+            fields = {"status": "failed", "error": f"{type(e).__name__}: {e}"}
             (self.store.root / "jobs" / f"{job.id}.trace.txt").write_text(
                 traceback.format_exc(), "utf-8"
             )
-        job.seconds = round(time.monotonic() - start, 1)
-        job.finished = _now()
-        self.store.save(job)
+        self.store.update(
+            job.id,
+            **fields,
+            seconds=round(time.monotonic() - start, 1),
+            finished=_now(),
+            stage="",
+            eta=-1,
+        )
 
 
 # --- веб -------------------------------------------------------------------------------
@@ -169,6 +263,7 @@ h1 {{ font-size: 1.4em; }}
 table {{ border-collapse: collapse; width: 100%; }}
 td, th {{ text-align: left; padding: .35em .5em; border-bottom: 1px solid #ddd; vertical-align: top; }}
 .muted {{ color: #777; font-size: .9em; }}
+progress {{ width: 12em; }}
 #drop {{ border: 2px dashed #aaa; border-radius: 8px; padding: 1.5em; text-align: center; margin: 1em 0; }}
 #drop.over {{ border-color: #36c; background: #f3f7ff; }}
 </style></head><body>
@@ -207,6 +302,10 @@ def _row(j: JobInfo) -> str:
     name = e(j.title or j.name)
     sub = e(j.authors) if j.authors else e(j.name) if j.title else ""
     status = STATUS.get(j.status, j.status)
+    if j.status == "running" and j.stage:
+        status = f"идёт: {e(progress_text(j.stage, j.done, j.total, j.eta))}"
+        if j.total:
+            status += f"<br><progress value={j.done} max={j.total}></progress>"
     if j.status == "done":
         status = f"{REPORT.get(j.report, '')} {status} <span class=muted>{j.seconds:.0f} с</span>"
         links = f'<a href="books/{j.id}.fb2">FB2</a> · <a href="books/{j.id}.report">отчёт</a>'
@@ -251,7 +350,7 @@ def _safe_name(name: str) -> str:
     return stem[:120]
 
 
-def make_handler(store: Store, worker: Worker):
+def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "pdf2fb2"
 
@@ -329,6 +428,8 @@ def make_handler(store: Store, worker: Worker):
             store.path("inbox", job_id, ".pdf").write_bytes(data)
             job = JobInfo(job_id, Path(name).name, added=_now())
             store.save(job)
+            if profiler is not None:
+                profiler.submit(job_id)
             worker.submit(job_id)
             return self._send(202, json.dumps(asdict(job), ensure_ascii=False), "application/json")
 
@@ -338,7 +439,9 @@ def make_handler(store: Store, worker: Worker):
 def serve(data: Path, host: str = "0.0.0.0", port: int = 8000, llm: bool = True) -> None:
     store = Store(data)
     worker = Worker(store, llm=llm)
+    profiler = Profiler(store, llm=llm)
+    profiler.start()
     worker.start()
-    httpd = ThreadingHTTPServer((host, port), make_handler(store, worker))
+    httpd = ThreadingHTTPServer((host, port), make_handler(store, worker, profiler))
     print(f"pdf2fb2: http://{host}:{port}/ данные {data}", flush=True)
     httpd.serve_forever()

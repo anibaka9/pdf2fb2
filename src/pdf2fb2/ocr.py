@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pymupdf
 
-from pdf2fb2.extract import BODY, Doc, Line, Span, analyze
+from pdf2fb2.extract import BODY, Doc, Line, Span, Tick, analyze
 from pdf2fb2.llm import BudgetExceeded, Client, LLMError
 
 DPI_TESS = 300
@@ -233,9 +233,17 @@ def ocr_page(pdf: pymupdf.Document, pno: int, client: Client | None):
     return pno, lines, st, cost, err
 
 
-def ocr_doc(doc: Doc, pdf_path: Path, client: Client | None, workers: int = 6) -> OcrResult:
-    """Распознать нужные страницы и заменить их строки в IR (на месте); заново `analyze`."""
-    res = OcrResult(pages=pages_to_ocr(doc))
+def ocr_doc(
+    doc: Doc,
+    pdf_path: Path,
+    client: Client | None,
+    workers: int = 6,
+    progress: Tick | None = None,
+    pages: list[int] | None = None,
+) -> OcrResult:
+    """Распознать нужные страницы (по умолчанию — все из `pages_to_ocr`) и заменить их строки
+    в IR (на месте); заново `analyze`."""
+    res = OcrResult(pages=pages_to_ocr(doc) if pages is None else pages)
     if not res.pages:
         return res
     pdf = pymupdf.open(pdf_path)
@@ -246,7 +254,9 @@ def ocr_doc(doc: Doc, pdf_path: Path, client: Client | None, workers: int = 6) -
         return ocr_page(pymupdf.open(pdf_path), pno, client)
 
     with ThreadPoolExecutor(workers) as ex:
-        for pno, lines, st, cost, err in ex.map(one, res.pages):
+        for k, (pno, lines, st, cost, err) in enumerate(ex.map(one, res.pages), 1):
+            if progress:
+                progress(k, len(res.pages))
             new[pno] = lines
             res.words += st["words"]
             res.matched += st["matched"]

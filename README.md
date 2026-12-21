@@ -1,37 +1,52 @@
 # pdf2fb2
 
-Конвертация научных статей и книг из PDF в FB2 для удобного чтения. Работает на домашнем сервере `home`: закинул PDF (веб-страница или просьба Claude) — через какое-то время получил аккуратную книгу, потратив немного лимитов подписки.
+Превращает PDF — книги, статьи, сканы — в FB2 для электронной читалки, ничего не теряя по дороге.
 
-Главное требование — **ничего не потерять**: ни главы, ни абзаца, ни сноски. Каждая конвертация сопровождается отчётом проверок; книга без зелёного отчёта не считается готовой.
-
-| Документ | Что |
-|---|---|
-| `docs/architecture.md` | Как устроено: этапы конвейера, проверки, модели, развёртывание |
-| `docs/plan.md` | Что делаем и в каком порядке |
-| `docs/decisions.md` | Журнал решений: почему так |
-| `CLAUDE.md` | Правила работы для Claude в этом репозитории |
-
-Статус: конвейер готов (этапы 1–9 в `docs/plan.md`), сервис подготовлен к выкладке.
+Текст достаёт код, модели только правят спорные места. К каждой книге прилагается отчёт проверок: весь ли текст на месте, найдены ли главы и сноски, корректен ли FB2.
 
 ## Как пользоваться
 
-- Командная строка: `uv run pdf2fb2 convert книга.pdf -o книга.fb2` — FB2 и рядом `книга.report.md`. `--no-llm` — без моделей (бесплатно, только правила и tesseract), `--force` — пересчитать разведку и OCR. `uv run pdf2fb2 spend` — сколько потрачено на модели.
-- Отправить в сервис и дождаться: `uv run pdf2fb2 submit книга.pdf -o книга.fb2` (адрес — `--server` или `$PDF2FB2_URL`, по умолчанию `http://localhost:8080/pdf2fb2/`). Навык Claude — `.claude/skills/pdf2fb2`.
-- Сервис: `uv run pdf2fb2 serve --data data` → страница загрузки на `:8000`, список заданий с отчётами, `opds` — каталог готовых книг для читалки, `healthz`.
+**В браузере** (из tailnet): https://home.tail2c8dd4.ts.net/pdf2fb2/ — загрузить PDF, дождаться, скачать FB2 и отчёт.
 
-## Сервис на сервере `home`
+**С читалки**: OPDS-каталог готовых книг — https://home.tail2c8dd4.ts.net/pdf2fb2/opds
 
-Контейнер `pdf2fb2` (`compose.yaml`, `Dockerfile`), за Caddy: `https://home.tail2c8dd4.ts.net/pdf2fb2/` (только tailnet). Данные — `/srv/pdf2fb2/data` (задания, PDF, книги, кэш этапов, журнал трат), ключ Zen — `/srv/pdf2fb2/secrets/opencode.key`. Конфиг сервиса — `docker/config.toml` (запечён в образ): потолок трат сервиса на модели — $5 всего; без ключа или сверх потолка книги собираются без моделей, с замечанием в отчёте.
+**Попросить Claude**: «сконвертируй в fb2» и приложить PDF — навык `.claude/skills/pdf2fb2` отправит файл в сервис и перескажет отчёт.
 
-Первая выкладка (человек):
+**Из командной строки**:
 
-1. На сервере, с sudo:
-   ```
-   sudo install -d -m 755 /srv/pdf2fb2/data
-   sudo install -d -m 700 /srv/pdf2fb2/secrets
-   sudo install -m 600 /home/anibaka/.config/pdf2fb2/opencode.key /srv/pdf2fb2/secrets/opencode.key
-   ```
-2. На Маке: `./deploy` в этом репозитории (собирает образ на сервере), затем `./deploy proxy` в `homeserver` (маршрут `/pdf2fb2/`).
-3. Kuma: монитор HTTP на `http://caddy/pdf2fb2/healthz` (как в `homeserver/kuma/README.md`).
+```sh
+uv run pdf2fb2 convert книга.pdf -o книга.fb2   # локально; рядом — книга.report.md
+uv run pdf2fb2 submit  книга.pdf -o книга.fb2   # через сервис (--server или $PDF2FB2_URL)
+uv run pdf2fb2 spend                            # сколько потрачено на модели
+```
 
-Дальше — только `./deploy` из этого репозитория. Что выложено: `docker --context home inspect -f '{{index .Config.Labels "deploy.rev"}}' pdf2fb2`.
+`--no-llm` — без моделей: бесплатно, только правила и tesseract.
+
+## Отчёт
+
+Отчёт лежит рядом с книгой: `книга.report.md`. ✅ — проверка пройдена, ⚠️ — есть замечания с номерами страниц, ❌ — книга неполная. Типичные замечания: остатки колонтитулов в тексте, сноска без ссылки, страница, где часть букв не нашлась.
+
+## Разработка
+
+```sh
+uv sync
+uv run pytest
+uv run ruff check src tests
+```
+
+Для вызова моделей нужен ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key`; без ключа работает `--no-llm`. Модели по этапам и бюджет задаются в `src/pdf2fb2/config.toml`. Образцы PDF — в `~/books/samples` на сервере, не в git.
+
+## Сервер
+
+Контейнер `pdf2fb2` на `home`, вход через Caddy из [homeserver](https://github.com/anibaka9/homeserver) по пути `/pdf2fb2/`.
+
+- Выложить: `./deploy` на Маке (только запушенный `main`).
+- Что сейчас выложено: `docker --context home inspect -f '{{index .Config.Labels "deploy.rev"}}' pdf2fb2`
+- Данные: `/srv/pdf2fb2/data`, ключ: `/srv/pdf2fb2/secrets/opencode.key`.
+- Траты сервиса на модели ограничены $5 (`docker/config.toml`). Сверх этого книги собираются без моделей, с замечанием в отчёте.
+
+## Документация
+
+- [`docs/architecture.md`](docs/architecture.md) — как устроено: этапы, проверки, модели.
+- [`docs/decisions.md`](docs/decisions.md) — почему сделано так.
+- [`docs/plan.md`](docs/plan.md) — что сделано и что дальше.

@@ -22,6 +22,10 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument(
         "--work", type=Path, default=Path("work"), help="папка заданий с кэшем этапов"
     )
+    inspect = sub.add_parser("inspect", help="разведка: текстовый слой, колонтитулы, закладки")
+    inspect.add_argument("pdf", type=Path)
+    inspect.add_argument("--work", type=Path, default=Path("work"))
+    inspect.add_argument("--force", action="store_true", help="пересчитать, не брать из кэша")
     return parser
 
 
@@ -36,6 +40,23 @@ def main(argv: list[str] | None = None) -> int:
         output = args.output or args.pdf.with_suffix(".fb2")
         convert(args.pdf, output, work_root=args.work)
         print(output)
+        return 0
+    if args.command == "inspect":
+        import json
+
+        from pdf2fb2.pipeline import Job
+
+        if not args.pdf.is_file():
+            print(f"нет файла: {args.pdf}", file=sys.stderr)
+            return 2
+        job = Job(args.pdf, args.work)
+        doc = job.extract(force=args.force)
+        for k, v in {"job": str(job.dir), **doc.stats}.items():
+            print(f"{k}: {json.dumps(v, ensure_ascii=False)}")
+        for t in doc.toc[:30]:
+            print("  " * t.level + f"{t.title}  [{t.page + 1}]")
+        if len(doc.toc) > 30:
+            print(f"  … ещё {len(doc.toc) - 30} пунктов оглавления")
         return 0
     return 2
 

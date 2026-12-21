@@ -1,0 +1,391 @@
+"""Этап 3: разведка и текстовый слой PDF (PyMuPDF, без LLM).
+
+Результат — IR: страницы, строки со шрифтами и координатами, закладки, статистика.
+Опорная единица происхождения — строка PDF (`p0028l012`): каждая строка в итоге либо попадает
+в книгу ровно один раз, либо выбрасывается правилом с явной причиной (`role`).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import statistics
+import unicodedata
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import pymupdf
+
+# Роли строк: какие правила их выбросили. Всё, что не в DROPPED, обязано попасть в книгу.
+BODY = "body"
+HEADER = "header"  # колонтитул
+PAGENUM = "pagenum"  # номер страницы
+BLANK = "blank"  # строка из одних пробелов
+DROPPED = frozenset({HEADER, PAGENUM, BLANK})
+
+# флаги span в PyMuPDF
+F_SUPER, F_ITALIC, F_SERIF, F_MONO, F_BOLD = 1, 2, 4, 8, 16
+
+
+@dataclass
+class Span:
+    text: str
+    font: str
+    size: float
+    flags: int
+    x0: float
+    x1: float
+    y1: float  # низ span: верхний индекс сидит выше низа строки
+
+    @property
+    def bold(self) -> bool:
+        return bool(self.flags & F_BOLD) or bool(
+            re.search(r"bold|black|heavy|semibold", self.font, re.I)
+        )
+
+    @property
+    def italic(self) -> bool:
+        return bool(self.flags & F_ITALIC) or bool(re.search(r"italic|oblique", self.font, re.I))
+
+    @property
+    def mono(self) -> bool:
+        return bool(self.flags & F_MONO) or bool(
+            re.search(r"mono|courier|tt\d|consol", self.font, re.I)
+        )
+
+
+@dataclass
+class Line:
+    id: str
+    page: int
+    block: int
+    bbox: tuple[float, float, float, float]
+    spans: list[Span]
+    role: str = BODY
+
+    @property
+    def text(self) -> str:
+        return "".join(s.text for s in self.spans)
+
+    @property
+    def size(self) -> float:
+        """Кегль строки — по числу символов, а не по первому span."""
+        c: Counter[float] = Counter()
+        for s in self.spans:
+            c[round(s.size, 1)] += len(s.text.strip())
+        return c.most_common(1)[0][0] if c and c.most_common(1)[0][1] else self.spans[0].size
+
+
+@dataclass
+class Page:
+    index: int
+    width: float
+    height: float
+    label: str = ""
+    chars: int = 0
+    image_cover: float = 0.0  # доля страницы под картинками
+    images: list[tuple[float, float, float, float]] = field(default_factory=list)
+    figures: list[tuple[float, float, float, float]] = field(default_factory=list)
+
+    @property
+    def scanned(self) -> bool:
+        return self.chars < 30 and self.image_cover > 0.5
+
+
+@dataclass
+class TocEntry:
+    level: int
+    title: str
+    page: int  # с нуля; -1 — закладка без страницы
+
+
+@dataclass
+class Doc:
+    source: str
+    pages: list[Page]
+    lines: list[Line]
+    toc: list[TocEntry]
+    meta: dict
+    stats: dict = field(default_factory=dict)
+
+    def page_lines(self) -> dict[int, list[Line]]:
+        out: dict[int, list[Line]] = defaultdict(list)
+        for ln in self.lines:
+            out[ln.page].append(ln)
+        return out
+
+    # --- кэш этапа ----------------------------------------------------------
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), ensure_ascii=False), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> Doc:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return cls(
+            source=d["source"],
+            pages=[
+                Page(
+                    **{
+                        **p,
+                        "images": [tuple(b) for b in p["images"]],
+                        "figures": [tuple(b) for b in p["figures"]],
+                    }
+                )
+                for p in d["pages"]
+            ],
+            lines=[
+                Line(**{**ln, "bbox": tuple(ln["bbox"]), "spans": [Span(**s) for s in ln["spans"]]})
+                for ln in d["lines"]
+            ],
+            toc=[TocEntry(**t) for t in d["toc"]],
+            meta=d["meta"],
+            stats=d["stats"],
+        )
+
+
+# --- извлечение ---------------------------------------------------------------
+
+
+def extract(pdf: Path) -> Doc:
+    """Открыть PDF и собрать IR; роли и статистику проставляет `analyze`."""
+    doc = pymupdf.open(pdf)
+    pages: list[Page] = []
+    lines: list[Line] = []
+    for pno, pg in enumerate(doc):
+        area = pg.rect.width * pg.rect.height or 1.0
+        info = Page(
+            pno, round(pg.rect.width, 2), round(pg.rect.height, 2), label=pg.get_label() or ""
+        )
+        d = pg.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)
+        covered = 0.0
+        n = 0
+        for im in pg.get_image_info():
+            r = pymupdf.Rect(im["bbox"]) & pg.rect
+            if not r.is_empty:
+                info.images.append(_r(r))
+                covered += r.width * r.height
+        for bno, b in enumerate(d["blocks"]):
+            if b["type"] != 0:
+                continue
+            for ln in b["lines"]:
+                spans = [
+                    Span(
+                        s["text"],
+                        s["font"],
+                        round(s["size"], 2),
+                        s["flags"],
+                        round(s["bbox"][0], 1),
+                        round(s["bbox"][2], 1),
+                        round(s["bbox"][3], 1),
+                    )
+                    for s in ln["spans"]
+                    if s["text"]
+                ]
+                if not spans:
+                    continue
+                line = Line(f"p{pno:04d}l{n:03d}", pno, bno, _r(ln["bbox"]), spans)
+                n += 1
+                info.chars += len(line.text.strip())
+                lines.append(line)
+        info.image_cover = round(min(1.0, covered / area), 3)
+        info.figures = [_r(r) for r in _figure_regions(pg)]
+        pages.append(info)
+    toc = [
+        TocEntry(lvl, title.strip(), page - 1) for lvl, title, page, *_ in doc.get_toc(simple=False)
+    ]
+    out = Doc(str(pdf), pages, lines, toc, dict(doc.metadata or {}))
+    analyze(out)
+    return out
+
+
+def _r(r) -> tuple[float, float, float, float]:
+    return tuple(round(float(x), 1) for x in r)  # type: ignore[return-value]
+
+
+def _figure_regions(pg: pymupdf.Page) -> list[pymupdf.Rect]:
+    """Векторные рисунки: скопления путей заметного размера (линии таблиц и рамки — отсеиваем)."""
+    try:
+        clusters = pg.cluster_drawings()
+    except Exception:  # noqa: BLE001 — битые пути встречаются, рисунки тогда не ищем
+        return []
+    out = []
+    for r in clusters:
+        if r.width < 40 or r.height < 30:
+            continue
+        if r.width * r.height > 0.9 * pg.rect.width * pg.rect.height:
+            continue  # рамка вокруг страницы
+        paths = [p for p in pg.get_drawings() if pymupdf.Rect(p["rect"]) in r + (-1, -1, 1, 1)]
+        if len(paths) < 6:
+            continue  # пара линеек или рамка врезки — не рисунок
+        out.append(r)
+    return out
+
+
+# --- анализ -----------------------------------------------------------------------
+
+_DIGITS = re.compile(r"\d+")
+_ROMAN = re.compile(
+    r"^(?=[ivxlcdm]+$)m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$", re.I
+)
+_JUNK_TOC = re.compile(r"^_(Hlk|Toc|Ref|GoBack)\w*$|\.pdf$", re.I)
+
+
+def norm_key(text: str) -> str:
+    """Ключ для поиска повторов: без цифр, регистра и лишних пробелов."""
+    t = unicodedata.normalize("NFKC", text).lower()
+    t = _DIGITS.sub("#", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+_ROMAN_VAL = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+
+
+def _page_number(text: str) -> tuple[str, int] | None:
+    """Номер страницы: ("a", 12) — арабский, ("r", 4) — римский."""
+    t = text.strip().strip("-–— ")
+    if t.isdigit() and len(t) <= 4:
+        return ("a", int(t))
+    if t and _ROMAN.match(t):
+        v = [_ROMAN_VAL[c] for c in t.lower()]
+        return ("r", sum(-x if i + 1 < len(v) and x < v[i + 1] else x for i, x in enumerate(v)))
+    return None
+
+
+def _text_frame(doc: Doc) -> dict[int, tuple[float, float]]:
+    """Зона колонтитулов на каждой странице: края типичной текстовой рамки документа.
+
+    Рамка — 3-й и 97-й перцентили верха/низа строк по страницам того же размера.
+    Зона — 12% высоты рамки от каждого края (внутрь) и всё, что за рамкой.
+    """
+    by_size: dict[tuple[float, float], list[Line]] = defaultdict(list)
+    for ln in doc.lines:
+        if ln.role == BODY:
+            p = doc.pages[ln.page]
+            by_size[(round(p.width), round(p.height))].append(ln)
+    zones: dict[tuple[float, float], tuple[float, float]] = {}
+    for key, lines in by_size.items():
+        tops = sorted(ln.bbox[1] for ln in lines)
+        bots = sorted(ln.bbox[3] for ln in lines)
+        lo, hi = tops[len(tops) * 3 // 100], bots[len(bots) * 97 // 100]
+        m = 0.12 * (hi - lo)
+        zones[key] = (lo + m, hi - m)
+    return {
+        p.index: zones.get((round(p.width), round(p.height)), (0.0, p.height)) for p in doc.pages
+    }
+
+
+def analyze(doc: Doc) -> None:
+    by_page = doc.page_lines()
+    for ln in doc.lines:
+        if not ln.text.strip():
+            ln.role = BLANK
+    _mark_running(doc, by_page)
+    doc.toc = [t for t in doc.toc if not _JUNK_TOC.search(t.title) and t.title]
+    doc.stats = _stats(doc)
+
+
+def _edge_lines(lines: list[Line], k: int = 2) -> tuple[list[Line], list[Line]]:
+    """Строки у верхнего и нижнего края текста страницы (по k «рядов» сверху и снизу)."""
+    body = [ln for ln in lines if ln.role == BODY]
+    rows: list[list[Line]] = []
+    for ln in sorted(body, key=lambda x: x.bbox[1]):
+        if rows and abs(rows[-1][0].bbox[1] - ln.bbox[1]) < 3:
+            rows[-1].append(ln)
+        else:
+            rows.append([ln])
+    top = [ln for row in rows[:k] for ln in row]
+    bottom = [ln for row in rows[-k:] for ln in row] if len(rows) > k else []
+    return top, bottom
+
+
+def _mark_running(doc: Doc, by_page: dict[int, list[Line]]) -> None:
+    """Колонтитулы и номера страниц: повторяются на многих страницах на одной высоте."""
+    n_pages = len(doc.pages)
+    min_rep = 3 if n_pages >= 6 else 2
+    zone = _text_frame(doc)
+    cand: list[tuple[Line, str]] = []  # (строка, "top"/"bottom")
+    for pno, lines in by_page.items():
+        top, bottom = _edge_lines(lines)
+        ztop, zbot = zone[pno]
+        cand += [(ln, "top") for ln in top if ln.bbox[3] <= ztop]
+        cand += [(ln, "bottom") for ln in bottom if ln.bbox[1] >= zbot]
+
+    # номера страниц: чистое число у края, и смещение (число − индекс) держится на многих страницах
+    offsets: Counter[tuple[str, int]] = Counter()
+    nums: list[tuple[Line, tuple[str, int]]] = []
+    for ln, _ in cand:
+        n = _page_number(ln.text)
+        if n is not None:
+            key = (n[0], n[1] - ln.page)
+            nums.append((ln, key))
+            offsets[key] += 1
+    need = max(min_rep, round(0.05 * n_pages))
+    for ln, key in nums:
+        if offsets[key] >= need:
+            ln.role = PAGENUM
+
+    # колонтитулы: одинаковый ключ на одной высоте (±2% высоты) на нескольких страницах
+    groups: dict[tuple[str, str], list[Line]] = defaultdict(list)
+    for ln, edge in cand:
+        if ln.role != BODY:
+            continue
+        key = norm_key(ln.text)
+        if sum(ch.isalpha() for ch in key) < 3:
+            continue  # числа и обрывки — это ячейки таблиц и код, а не колонтитулы
+        groups[(edge, key)].append(ln)
+    # 1) кандидаты — ключи, повторённые на min_rep+ страницах;
+    # 2) у края есть «своя» высота колонтитула (мода по всем кандидатам) — подзаголовок,
+    #    случайно оказавшийся вверху страниц, стоит ниже и не проходит;
+    # 3) колонтитулы на этом краю есть хотя бы на 30% страниц — иначе это повторы в таблицах.
+    picked: dict[str, list[Line]] = defaultdict(list)
+    for (edge, _), lines in groups.items():
+        if len({ln.page for ln in lines}) >= min_rep:
+            picked[edge] += lines
+    for lines in picked.values():
+        ys: Counter[int] = Counter(round(ln.bbox[1] / 2) for ln in lines)
+        mode = ys.most_common(1)[0][0] * 2
+        h = statistics.median(doc.pages[ln.page].height for ln in lines)
+        hits = [ln for ln in lines if abs(ln.bbox[1] - mode) <= 0.015 * h]
+        if not hits:
+            continue
+        # и тем же кеглем: «Глава 1» крупным шрифтом на месте колонтитула — заголовок главы
+        size = Counter(ln.size for ln in hits).most_common(1)[0][0]
+        hits = [ln for ln in hits if abs(ln.size - size) <= 0.6]
+        if len({ln.page for ln in hits}) < 0.3 * n_pages:
+            continue
+        for ln in hits:
+            ln.role = HEADER
+
+
+def _stats(doc: Doc) -> dict:
+    sizes: Counter[float] = Counter()
+    fonts: Counter[str] = Counter()
+    cyr = lat = 0
+    for ln in doc.lines:
+        if ln.role != BODY:
+            continue
+        for s in ln.spans:
+            n = len(s.text.strip())
+            sizes[round(s.size, 1)] += n
+            fonts[s.font] += n
+            for ch in s.text:
+                if "а" <= ch.lower() <= "я" or ch in "ёЁ":
+                    cyr += 1
+                elif "a" <= ch.lower() <= "z":
+                    lat += 1
+    scanned = sum(p.scanned for p in doc.pages)
+    roles = Counter(ln.role for ln in doc.lines)
+    return {
+        "pages": len(doc.pages),
+        "scanned_pages": scanned,
+        "scanned": scanned > len(doc.pages) / 2,
+        "body_size": sizes.most_common(1)[0][0] if sizes else 0,
+        "body_font": fonts.most_common(1)[0][0] if fonts else "",
+        "sizes": [[s, n] for s, n in sizes.most_common(12)],
+        "lang": "ru" if cyr > 0.3 * (cyr + lat) else "en",
+        "roles": dict(roles),
+        "toc_entries": len(doc.toc),
+    }

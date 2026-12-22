@@ -797,6 +797,10 @@ def _page_image(pno: int, ctx: Ctx) -> tuple[float, Item]:
     return (0.0, Item("image", [], image=Image(bid, sources=[f"img:p{pno}"])))
 
 
+# столько длинных строк поверх картинки — это текст на фоне, а не подписи рисунка
+TEXT_OVER_IMAGE = 8
+
+
 def _figures(
     pno: int, lines: list[Line], ctx: Ctx, headings: dict[str, Item]
 ) -> tuple[list[tuple[float, Item]], set[str]]:
@@ -813,13 +817,19 @@ def _figures(
     def inside_of(r: pymupdf.Rect) -> list[Line]:
         return [ln for ln in lines if pymupdf.Rect(ln.bbox) in r + (-2, -2, 2, 2)]
 
-    def background(inside: list[Line]) -> bool:
-        """Поверх картинки — заголовок или основной текст: это фон/рамка, а не рисунок."""
-        return any(ln.id in headings for ln in inside) or any(
-            _family(ln.spans[0].font) == fam
-            and abs(ln.size - ctx.body_size) < 0.6
-            and len(ln.text.strip()) > 25
-            for ln in inside
+    def background(inside: list[Line], raster: bool = False) -> bool:
+        """Поверх картинки — заголовок или основной текст: это фон/рамка, а не рисунок.
+        Поверх растровой картинки много длинных строк — тоже текст, каким бы кеглем он ни был:
+        скан статьи со скрытым текстовым слоем, набранный мельче книги (сборник: 15 страниц
+        ушли в «рисунок»). Векторным схемам это не грозит — у них подписи бывают длинными."""
+        long = [ln for ln in inside if len(ln.text.strip()) > 25]
+        return (
+            any(ln.id in headings for ln in inside)
+            or any(
+                _family(ln.spans[0].font) == fam and abs(ln.size - ctx.body_size) < 0.6
+                for ln in long
+            )
+            or (raster and len(long) >= TEXT_OVER_IMAGE)
         )
 
     rects: list[pymupdf.Rect] = []
@@ -831,7 +841,7 @@ def _figures(
                 rects.append(r)
                 ctx.stats["ocr_cover"] += 1
             continue  # скан страницы текста: текст распознан, сама картинка — фон
-        if background(inside_of(r)):
+        if background(inside_of(r), raster=True):
             ctx.stats["background_images"] += 1
             continue
         rects.append(r)

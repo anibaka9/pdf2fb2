@@ -1,3 +1,5 @@
+import pymupdf
+
 from pdf2fb2 import checks
 from pdf2fb2.book import NoteRef, Para, Section, Styled
 from pdf2fb2.build import build
@@ -59,3 +61,31 @@ def test_two_columns(twocol_pdf):
     assert len(texts) == 3, texts
     assert starts == ["Para00", "Para01", "Para11"], texts
     assert "goes on" in texts[1] and "Para10" in texts[1]
+
+
+def test_text_over_page_image_is_text(tmp_path):
+    """Скан статьи со скрытым текстовым слоем мельче основного кегля: картинка страницы —
+    фон, текст — абзацы, а не «подписи рисунка»."""
+    from conftest import body_lines
+
+    doc = pymupdf.open()
+    pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 100, 140), False)
+    pix.set_rect(pix.irect, (230,))
+    for i in range(8):
+        pg = doc.new_page(width=420, height=600)
+        size = 10
+        if i in (4, 5):
+            pg.insert_image(pymupdf.Rect(30, 60, 390, 560), pixmap=pix)
+            size = 9
+        y = 80
+        for t in body_lines(i, 20):
+            pg.insert_text((40, y), t, fontsize=size, fontname="tiro")
+            y += 14
+        pg.insert_text((200, 580), str(i + 1), fontsize=9, fontname="tiro")
+    path = tmp_path / "bg.pdf"
+    doc.save(path)
+    ir = extract(path)
+    built = build(ir, path)
+    text = " ".join(t for s in built.book.sections for t in paras(s))
+    assert "4.10" in text and "5.10" in text, text[-500:]
+    assert built.stats.get("figures", 0) == 0

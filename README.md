@@ -58,6 +58,6 @@ uv run ruff check src tests
 
 ## Документация
 
-- [`docs/architecture.md`](docs/architecture.md) — как устроено: этапы, проверки, модели.
+- [`docs/architecture.md`](docs/architecture.md) — как устроено (по шаблону arc42): контекст, блоки, сценарии, где код и где модели, проверки, технический долг.
 - [`docs/decisions.md`](docs/decisions.md) — почему сделано так.
 - [`docs/plan.md`](docs/plan.md) — что сделано и что дальше.

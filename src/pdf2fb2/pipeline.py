@@ -229,7 +229,12 @@ def convert(
     rules = ", ".join(f"{k}: {v}" for k, v in sorted(stats.items()))
     stage = checks.Check("правила сборки", checks.OK, rules)
     report = checks.run(
-        doc, book, fb2_path=output, extra_dropped=built.dropped, extra_checks=[stage, *extra]
+        doc,
+        book,
+        fb2_path=output,
+        extra_dropped=built.dropped,
+        extra_checks=[stage, *extra],
+        structure=built.structure,
     )
     report.save(job.path("report", "report.json"))
     output.with_suffix(".report.md").write_text(report.markdown(), encoding="utf-8")

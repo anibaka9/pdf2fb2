@@ -1,6 +1,6 @@
 from pdf2fb2 import checks
 from pdf2fb2.book import Book, Note, NoteRef, Para, Section, Text, para
-from pdf2fb2.extract import BODY, DROPPED, Doc, Line, Page, Span, TocEntry, extract
+from pdf2fb2.extract import BODY, DROPPED, Doc, Line, Page, Span, extract
 
 
 def naive_book(doc):
@@ -65,17 +65,27 @@ def test_hyphenation_both_ways():
     assert r.status == checks.OK
 
 
-def test_toc_order_and_missing():
+def test_structure_against_source():
     doc = _doc("a")
-    doc.toc = [TocEntry(1, "Глава 1", 0), TocEntry(2, "Итоги", 0), TocEntry(1, "Глава 2", 0)]
+    structure = {
+        "source": "закладки",
+        "why": "закладки PDF",
+        "expected": [(1, "Глава 1"), (2, "Итоги"), (1, "Глава 2")],
+    }
     secs = [
         Section(title=[para("Глава 1. Начало")], content=[para("a", "p0000l000")]),
         Section(title=[para("Глава 2")], content=[]),
     ]
-    r = checks.run(doc, Book("t", "ru", sections=secs))
-    c = next(c for c in r.checks if c.name == "оглавление")
+    r = checks.run(doc, Book("t", "ru", sections=secs), structure=structure)
+    c = next(c for c in r.checks if c.name == "структура")
     assert c.status == checks.FAIL  # 1 из 3 пропал — больше 10%
+    assert "источник — закладки PDF" in c.summary
     assert any("Итоги" in d for d in c.details)
+    assert any("пустой раздел: «Глава 2»" in d for d in c.details)
+    # скелет — в конце отчёта, со страницей и объёмом
+    md = r.markdown()
+    assert "## Скелет книги" in md
+    assert "- Глава 1. Начало (стр. 1, 1 зн.)" in md
 
 
 def test_notes_integrity():

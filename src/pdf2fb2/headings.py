@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import statistics
 from collections import Counter
@@ -73,11 +74,17 @@ _BYLINE = re.compile(rf"^\s*{_NAME}(?:\s*(?:,|и|and|&)\s*{_NAME})*[\s,.]*$")
 # автор перед названием в оглавлении журнала: «Огородникова О. А. Гастроли…» — только
 # «Фамилия И. О.», иначе «V. Next Stage» (номер главы + слово) принимается за автора
 _SURNAME = r"[A-ZА-ЯЁ][a-zа-яё'’]+(?:-[A-ZА-ЯЁ]?[a-zа-яё'’]+)*\s+(?:[A-ZА-ЯЁ][a-zа-я]?\.\s?){1,3}"
+# «А.Ю. Эвнин. Название», «О.Ю. Дмитриев, Р.Г. Женодаров. Название» — с точкой после фамилии
+_INITIALS = r"(?:[A-ZА-ЯЁ]\.\s?){1,3}\s*[A-ZА-ЯЁ][a-zа-яё'’]+(?:-[A-ZА-ЯЁ]?[a-zа-яё'’]+)*"
+_AUTHOR_INITIALS = re.compile(rf"^\s*{_INITIALS}(?:\s*,\s*{_INITIALS})*\.\s+(?=[«\"“A-ZА-ЯЁ])")
 _AUTHOR_PREFIX = re.compile(rf"^\s*{_SURNAME}(?:\s*,\s*{_SURNAME})*[\s,]*(?=[«\"“A-ZА-ЯЁ])")
 
 
 def is_label(text: str) -> bool:
-    return bool(_LABEL.match(text.strip())) and len(text.strip()) <= 24
+    t = text.strip()
+    if re.fullmatch(r"[ivxlc]+\.?", t):
+        return False  # строчное «i», «iv» — номер страницы предисловия или мусор, не метка главы
+    return bool(_LABEL.match(t)) and len(t) <= 24
 
 
 def _bold(ln: Line) -> bool:
@@ -428,6 +435,24 @@ def _page_offset(doc: Doc) -> int | None:
     return labels.most_common(1)[0][0] if labels else None
 
 
+def _offset_by_titles(entries: list[Entry], ctx: Ctx) -> int | None:
+    """Сдвиг номеров оглавления, когда номера страниц в PDF не нашлись: первые пункты
+    ищутся по всей книге, сдвиг — самый частый (номер в оглавлении − индекс страницы)."""
+    c: Counter[int] = Counter()
+    for e in [e for e in entries if e.page >= 0][:12]:
+        for p in range(len(ctx.doc.pages)):
+            if p in ctx.skip_pages:
+                continue
+            lines = [ln for ln in ctx.by_page.get(p, []) if ln.role == BODY]
+            if find_lines(lines, e.title, ctx):
+                c[e.page - p] += 1
+                break
+    if not c:
+        return None
+    off, n = c.most_common(1)[0]
+    return off if n >= 3 and n >= 0.5 * sum(c.values()) else None
+
+
 # --- поиск заголовка среди строк --------------------------------------------------------
 
 
@@ -458,7 +483,8 @@ def heading_like(lines: list[Line], ctx: Ctx) -> bool:
     return len(lines) <= 2 and sum(len(ln.text.strip()) for ln in lines) < 80
 
 
-def _variants(title: str) -> list[str]:
+@functools.lru_cache(maxsize=4096)
+def _variants(title: str) -> tuple[str, ...]:
     t = norm(title)
     out = [t]
     m = _ENUM.match(title)
@@ -466,10 +492,10 @@ def _variants(title: str) -> list[str]:
         bare = norm(title[m.end() :])
         if bare and bare != t:
             out.append(bare)
-    a = norm(_strip_author(title))
-    if a and a not in out:
-        out.append(a)
-    return [x for x in out if x]
+    for a in (norm(_strip_author(title)), norm(_AUTHOR_INITIALS.sub("", title, count=1))):
+        if a and a not in out:
+            out.append(a)
+    return tuple(x for x in out if x)
 
 
 def find_lines(
@@ -697,6 +723,10 @@ def find(doc: Doc, by_page: dict[int, list[Line]], body_size: float) -> Found:
     best: tuple[int, PrintedToc, list[Entry]] | None = None
     real: list[PrintedToc] = []  # оглавления, чьи пункты нашлись в тексте
     for t in tocs:
+        if offset is None:  # номеров страниц нет — сдвиг по найденным в тексте пунктам
+            offset = _offset_by_titles(
+                t.entries, Ctx(doc, by_page, body_size, skip_pages=toc_pages)
+            )
         ents = [
             Entry(e.level, e.title, e.page - offset if (e.page >= 0 and offset is not None) else -1)
             if e.page >= 0

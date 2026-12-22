@@ -19,7 +19,7 @@ def _titles(book) -> list[tuple[int, str]]:
     return [(e.level, e.title) for e in from_book(book)]
 
 
-def _page(doc, heading: str | None, seed: int, number: int, size: float = 14):
+def _page(doc, heading: str | None, seed: int, number: int | None, size: float = 14):
     pg = doc.new_page(width=420, height=600)
     y = 60
     if heading:
@@ -28,30 +28,30 @@ def _page(doc, heading: str | None, seed: int, number: int, size: float = 14):
     for t in body_lines(seed, 20):
         pg.insert_text((40, y), t, fontsize=10, fontname="tiro")
         y += 14
-    pg.insert_text((200, 570), str(number), fontsize=9, fontname="tiro")
+    if number is not None:
+        pg.insert_text((200, 570), str(number), fontsize=9, fontname="tiro")
     return pg
 
 
 CHAPTERS = ["Introduction", "First Steps", "Further Steps", "Appendix"]
 
 
-def _contents_pdf(tmp_path: Path, bookmarks: list | None) -> Path:
+def _contents_pdf(tmp_path: Path, bookmarks: list | None, shift: int | None = None) -> Path:
     """Стр. 1 — печатное оглавление с точками; главы на стр. 2, 3, 5, 6 (печатные номера
-    совпадают с номерами страниц PDF); стр. 4 — продолжение без заголовка."""
+    совпадают с номерами страниц PDF); стр. 4 — продолжение без заголовка. `shift` — номера
+    в оглавлении сдвинуты (отдельный оттиск из сборника), а на страницах номеров нет."""
     doc = pymupdf.open()
     pg = doc.new_page(width=420, height=600)
     pg.insert_text((40, 60), "Contents", fontsize=16, fontname="tibo")
     y = 100
     for title, page in zip(CHAPTERS, (2, 3, 5, 6), strict=True):
         pg.insert_text((40, y), title + " " + "." * 40, fontsize=10, fontname="tiro")
-        pg.insert_text((360, y), str(page), fontsize=10, fontname="tiro")
+        pg.insert_text((360, y), str(page + (shift or 0)), fontsize=10, fontname="tiro")
         y += 18
-    pg.insert_text((200, 570), "1", fontsize=9, fontname="tiro")
-    _page(doc, CHAPTERS[0], 1, 2)
-    _page(doc, CHAPTERS[1], 2, 3)
-    _page(doc, None, 3, 4)
-    _page(doc, CHAPTERS[2], 4, 5)
-    _page(doc, CHAPTERS[3], 5, 6)
+    if shift is None:
+        pg.insert_text((200, 570), "1", fontsize=9, fontname="tiro")
+    for k, head in enumerate([CHAPTERS[0], CHAPTERS[1], None, CHAPTERS[2], CHAPTERS[3]]):
+        _page(doc, head, k + 1, k + 2 if shift is None else None)
     if bookmarks is not None:
         doc.set_toc(bookmarks)
     path = tmp_path / "contents.pdf"
@@ -79,6 +79,16 @@ def test_printed_contents_beats_junk_bookmarks(tmp_path):
     assert "4/4" in struct.summary
     cov = next(c for c in report.checks if c.name == "покрытие слов")
     assert cov.status == checks.OK, report.markdown()
+
+
+def test_contents_without_page_numbers(tmp_path):
+    """Номеров страниц в PDF нет, номера в оглавлении сдвинуты на 40: сдвиг находится по
+    пунктам, найденным в тексте."""
+    built, report = _convert(_contents_pdf(tmp_path, None, shift=40))
+    assert built.structure["source"] == "печатное оглавление"
+    got = from_book(built.book)
+    assert [e.title for e in got] == CHAPTERS
+    assert [e.page for e in got] == [2, 3, 5, 6]
 
 
 def test_bookmarks_used_when_they_agree_with_contents(tmp_path):

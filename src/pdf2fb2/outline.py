@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -135,6 +136,15 @@ def _norm(s: str) -> str:
 
 
 def _same(a: str, b: str) -> bool:
+    """Заголовок книги `a` — это пункт `b` (эталона, закладки, оглавления): так же, как их
+    ищет `headings` — с номером или без, с авторами в оглавлении или без."""
+    from pdf2fb2.headings import _variants
+
+    return any(_same1(a, v) for v in [b, *_variants(b)[1:]])
+
+
+@functools.lru_cache(maxsize=65536)
+def _same1(a: str, b: str) -> bool:
     a, b = _norm(a), _norm(b)
     if not a or not b:
         return False
@@ -146,7 +156,8 @@ def _same(a: str, b: str) -> bool:
         return True
     if (a in b or b in a) and min(len(a), len(b)) >= 0.6 * max(len(a), len(b)):
         return True
-    return SequenceMatcher(None, a, b).ratio() >= 0.85
+    sm = SequenceMatcher(None, a, b)  # дешёвые верхние оценки сначала: сравнений много
+    return sm.real_quick_ratio() >= 0.85 and sm.quick_ratio() >= 0.85 and sm.ratio() >= 0.85
 
 
 @dataclass

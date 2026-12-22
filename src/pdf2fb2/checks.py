@@ -19,7 +19,6 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
-from difflib import SequenceMatcher
 from pathlib import Path
 
 from pdf2fb2.book import (
@@ -71,7 +70,9 @@ EXPLAIN = {
     "лишний текст": "Слова книги, которых нет в PDF: выдумки модели или мусор сборки.",
     "форма абзацев": "Абзацы не обрываются посреди предложения и не кончаются переносом;"
     " много таких — строки склеены неверно (колонки, вёрстка).",
-    "оглавление": "Все закладки PDF есть среди заголовков книги и в том же порядке.",
+    "структура": "Откуда взяты главы (закладки PDF, печатное оглавление или оформление) и все"
+    " ли пункты источника стали заголовками в том же порядке; подозрительные заголовки"
+    " (обрывки, пустые разделы, одна глава на всю книгу). Скелет — в конце отчёта.",
     "сноски": "У каждой ссылки на сноску есть сноска и наоборот; непарные часто —"
     " дефект самого PDF.",
     "колонтитулы": "Повторяющиеся строки верха и низа страниц не попали в текст абзацами.",
@@ -88,6 +89,11 @@ EXPLAIN = {
     " куда надо — читалка его откроет.",
 }
 
+OUTLINE_NOTE = (
+    "Заголовки без текста: отступ — вложенность, в скобках — страница PDF и объём раздела."
+    " Стройная книга — ровные главы без обрывков и мусора."
+)
+
 # То, что отчёт не ловит: зелёный отчёт не гарантирует этого.
 NOT_CHECKED = [
     "**Порядок чтения.** Покрытие считает слова, а не их порядок: перепутанные колонки"
@@ -95,8 +101,8 @@ NOT_CHECKED = [
     "**Формулы.** Выключные формулы вставлены картинкой из PDF и не сверяются; формулы"
     " в строке остаются текстом и могут быть искажены.",
     "**Таблицы.** Текст ячеек учтён в покрытии, но строки и столбцы с PDF не сверяются.",
-    "**Уровни заголовков.** Оглавление сверяет наличие и порядок, но не вложенность;"
-    " без закладок в PDF заголовки (найденные по кеглю) сверять не с чем.",
+    "**Уровни заголовков.** «Структура» сверяет наличие и порядок, но не вложенность;"
+    " заголовки, найденные по оформлению, сверять не с чем — только скелет на глаз.",
     "**Точность OCR.** Для сканов эталона нет: покрытие сравнивает книгу с тем же"
     " распознанным текстом, а «распознавание» — лишь согласие двух распознаваний.",
     "**Оформление.** Курсив, жирный, рисунки и их подписи — на глаз.",
@@ -116,6 +122,7 @@ class Report:
     status: str
     checks: list[Check]
     metrics: dict = field(default_factory=dict)
+    outline: str = ""  # скелет книги (outline.render)
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +141,8 @@ class Report:
                 out.append(f"  - {d}")
             if len(c.details) > max_details:
                 out.append(f"  - … ещё {len(c.details) - max_details}")
+        if self.outline:
+            out += ["", "## Скелет книги", "", OUTLINE_NOTE, "", self.outline]
         out += ["", "## Чего отчёт не проверяет", ""]
         out += [f"- {x}" for x in NOT_CHECKED]
         return "\n".join(out) + "\n"
@@ -213,26 +222,6 @@ def pieces(book: Book) -> Iterator[Piece]:
         yield from _section(s)
     for n in book.notes:
         yield from _blocks("note", n.content)
-
-
-def section_titles(book: Book) -> list[str]:
-    out: list[str] = []
-
-    def walk(s: Section) -> None:
-        # заголовок из нескольких абзацев («Глава 1» / «Экскурс…», «Название» / «Автор») —
-        # каждый абзац отдельно и все вместе: закладки бывают и так, и так
-        if len(s.title) > 1:
-            out.append(" ".join(_inline_text(p.inlines) for p in s.title))
-        out.extend(_inline_text(p.inlines) for p in s.title)
-        for b in s.content:
-            if isinstance(b, Section):
-                walk(b)
-            elif isinstance(b, Para) and b.subtitle:
-                out.append(_inline_text(b.inlines))
-
-    for s in book.sections:
-        walk(s)
-    return out
 
 
 def note_refs(book: Book) -> list[str]:
@@ -468,58 +457,57 @@ def check_coverage(
     return cov, ext, {"coverage": round(ratio, 5), "extra": round(eratio, 5)}
 
 
-def _tnorm(s: str) -> str:
-    return " ".join(words(s))
+STRUCTURE_FAIL = 0.1  # доля пунктов источника, не ставших заголовками
 
 
-def check_toc(doc: Doc, book: Book) -> Check:
-    if not doc.toc:
-        return Check("оглавление", OK, "в PDF нет закладок — сверять не с чем")
-    titles = [_tnorm(t) for t in section_titles(book)]
-    pos = 0
-    missing: list[str] = []
-    order: list[str] = []
-    for t in doc.toc:
-        want = _tnorm(t.title)
-        if not want:
-            continue
-        hit = _find_title(titles, want, pos)
-        if hit is None:
-            anywhere = _find_title(titles, want, 0)
-            if anywhere is None:
-                missing.append(f"нет заголовка: «{t.title}» (стр. {t.page + 1})")
-            else:
-                order.append(f"не по порядку: «{t.title}»")
-            continue
-        pos = hit  # соседние закладки могут лечь в один заголовок («Название» + «Автор»)
-    n = len(doc.toc)
+def _odd_title(t: str) -> bool:
+    letters = re.findall(r"[^\W\d_]", t)
+    return len(letters) < 2 or t[:1].islower() or t.rstrip().endswith((",", ";", "-", "("))
+
+
+def check_structure(book: Book, structure: dict | None) -> tuple[Check, str]:
+    """Структура: пункты источника (закладки или печатное оглавление) — среди заголовков
+    книги по порядку; заголовки без признаков беды. Возвращает проверку и скелет книги."""
+    from pdf2fb2.outline import Entry, compare, from_book, render
+
+    structure = structure or {}
+    got = from_book(book)
+    total = sum(e.chars for e in got if e.level == 1) or 0
+    text = sum(len(p.text) for p in pieces(book) if p.kind == "para")
+    parts = [f"{len(got)} заголовков, глубина {max((e.level for e in got), default=0)}"]
+    if structure.get("why"):
+        parts.append(f"источник — {structure['why']}")
+    details: list[str] = []
     status = OK
-    if missing or order:
-        status = FAIL if len(missing) > 0.1 * n else WARN
-    return Check(
-        "оглавление",
-        status,
-        f"{n - len(missing)}/{n} пунктов закладок найдены среди {len(titles)} заголовков",
-        missing + order,
-    )
-
-
-def _find_title(titles: list[str], want: str, start: int) -> int | None:
-    """Заголовок книги совпадает с пунктом закладки, содержит его, или почти равен ему.
-
-    Закладка «Глава 1» + «Экскурс…» и заголовок «Глава 1 Экскурс…» — тоже совпадение.
-    """
-    for i in range(start, len(titles)):
-        t = titles[i]
-        if not t:
-            continue
-        if want == t or (want in t and len(want) >= 0.5 * len(t)):
-            return i
-        if t in want and len(t) >= 0.6 * len(want):
-            return i  # «Глава 1» + «Экскурс…» в закладке, заголовок — одна из частей
-        if SequenceMatcher(None, want, t).ratio() > 0.85:
-            return i
-    return None
+    want = [tuple(x) for x in structure.get("expected") or []]
+    if want:
+        # заголовок из двух абзацев («Глава 1» / «Экскурс…») — это и две закладки подряд
+        split = [
+            Entry(e.level, t, e.page, e.chars, e.children)
+            for e in got
+            for t in ([e.title] + (e.title.split(" / ") if " / " in e.title else []))
+        ]
+        sc = compare(split, want)
+        parts.append(f"пунктов источника найдено {sc.matched}/{sc.expected}")
+        details += [f"нет заголовка: «{t}»" for t in sc.missing]
+        if sc.missing:
+            status = FAIL if len(sc.missing) > STRUCTURE_FAIL * sc.expected else WARN
+    if not got and text > 30_000:
+        status = max(status, WARN, key=_RANK.__getitem__)
+        details.append("заголовков нет: книга одним куском")
+    odd = [e for e in got if _odd_title(e.title)]
+    empty = [e for e in got if e.chars == 0 and e.children == 0]
+    big = [e for e in got if e.children == 0 and total > 100_000 and e.chars > 0.6 * total]
+    if len(got) >= 5 and big:
+        details += [
+            f"одна глава — {e.chars / total:.0%} книги: «{e.title[:60]}» (стр. {e.page})"
+            for e in big
+        ]
+    details += [f"странный заголовок: «{e.title[:60]}» (стр. {e.page})" for e in odd]
+    details += [f"пустой раздел: «{e.title[:60]}» (стр. {e.page})" for e in empty]
+    if (len(got) >= 5 and big) or len(odd) + len(empty) > max(2, 0.1 * len(got)):
+        status = max(status, WARN, key=_RANK.__getitem__)
+    return Check("структура", status, "; ".join(parts), details), render(got, max_level=3, limit=60)
 
 
 def check_notes(book: Book) -> Check:
@@ -627,6 +615,7 @@ def run(
     fb2_path: Path | None = None,
     extra_dropped: dict[str, str] | None = None,
     extra_checks: list[Check] | None = None,
+    structure: dict | None = None,
 ) -> Report:
     """Все проверки. `extra_dropped` — строки, выброшенные этапами после разведки, с причиной
     (например, печатное оглавление, заменённое навигацией FB2); они перечисляются в отчёте."""
@@ -635,7 +624,8 @@ def run(
     cov, ext, metrics = check_coverage(doc, book, extra_dropped)
     layer = check_text_layer(doc)
     checks = [layer] if layer else []
-    checks += [prov, cov, ext, check_shape(book), check_toc(doc, book), check_notes(book)]
+    struct, skeleton = check_structure(book, structure)
+    checks += [prov, cov, ext, check_shape(book), struct, check_notes(book)]
     checks.append(check_headers(doc, book))
     if extra_dropped:
         reasons = Counter(extra_dropped.values())
@@ -651,4 +641,4 @@ def run(
     status = max((c.status for c in checks), key=_RANK.__getitem__)
     metrics["lines"] = len(doc.lines)
     metrics["notes"] = len(book.notes)
-    return Report(status, checks, metrics)
+    return Report(status, checks, metrics, skeleton)

@@ -12,7 +12,6 @@ import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from pathlib import Path
 
 import pymupdf
@@ -34,6 +33,8 @@ from pdf2fb2.book import (
 )
 from pdf2fb2.checks import words
 from pdf2fb2.extract import BODY, Doc, Line, Span
+from pdf2fb2.headings import find as find_headings
+from pdf2fb2.headings import fix_levels, is_label
 
 # --- что собираем по ходу ---------------------------------------------------------------
 
@@ -74,7 +75,10 @@ class Ctx:
     stats: Counter[str] = field(default_factory=Counter)
     dropped: dict[str, str] = field(default_factory=dict)  # id строки -> причина
     hyphen_guesses: Counter[tuple[str, str]] = field(default_factory=Counter)  # (до, после)
-    synthetic: dict[int, list[Item]] = field(default_factory=dict)  # страница -> заголовки
+    # заголовки без строк: страница -> (высота, перед которой встать; -1 — в начало)
+    synthetic: dict[int, list[tuple[float, Item]]] = field(default_factory=dict)
+    heading_source: str = ""  # откуда структура: закладки, печатное оглавление, оформление
+    structure: dict = field(default_factory=dict)  # источник структуры, см. Built.structure
     flow: dict[int, list[Line]] = field(default_factory=dict)  # строки текста страницы
     page_margins: dict[int, Margins] = field(default_factory=dict)
     _margin_cache: dict[str, Margins] = field(default_factory=dict)
@@ -100,6 +104,8 @@ class Built:
     stats: dict
     dropped: dict[str, str]  # строки, выброшенные сборкой, с причиной (для проверок)
     hyphen_guesses: Counter[tuple[str, str]] = field(default_factory=Counter)
+    # откуда взята структура и что обещал источник: (уровень, заголовок) — для проверки
+    structure: dict = field(default_factory=dict)
 
 
 _BULLET = re.compile(r"^\s*([•▪◦●■–—\-*]|\d{1,2}[.)]|[a-zа-я]\))[\s\t]", re.I)
@@ -116,13 +122,13 @@ def build(doc: Doc, pdf_path: Path) -> Built:
     pdf = pymupdf.open(pdf_path)
     by_page = doc.page_lines()
     ctx = Ctx(doc, pdf, doc.stats.get("body_size") or 10.0, *_vocab(doc), by_page=by_page)
-    headings = _match_toc(doc, by_page, ctx) if doc.toc else _size_headings(doc, ctx)
+    headings = _headings(doc, by_page, ctx)
 
     items: list[Item] = []
     emitted: set[int] = set()  # заголовки, уже вставленные в поток
     open_para: Item | None = None
     for pno in range(len(doc.pages)):
-        lines = [ln for ln in by_page.get(pno, []) if ln.role == BODY]
+        lines = [ln for ln in by_page.get(pno, []) if ln.role == BODY and ln.id not in ctx.dropped]
         notes_zone = _footnotes(lines, ctx)
         labels, note_ids = _attach_notes(pno, notes_zone, ctx)
         flow = [ln for ln in lines if ln.id not in note_ids]
@@ -137,11 +143,17 @@ def build(doc: Doc, pdf_path: Path) -> Built:
         if not flow and not figs and doc.pages[pno].images and not doc.pages[pno].scanned:
             figs = [_page_image(pno, ctx)]  # страница-картинка (обложка, вклейка)
         margin = _page_margins(pno, flow, ctx)
-        for h in ctx.synthetic.get(pno, []):
-            items.append(h)
+        synth = sorted(ctx.synthetic.get(pno, []), key=lambda x: x[0])
+        while synth and synth[0][0] < 0:
+            items.append(synth.pop(0)[1])
+            emitted.add(id(items[-1]))
             open_para = None
         pending = sorted(figs, key=lambda f: f[0])
         for ln in flow:
+            while synth and synth[0][0] <= ln.bbox[1]:
+                items.append(synth.pop(0)[1])
+                emitted.add(id(items[-1]))
+                open_para = None
             while pending and pending[0][0] <= ln.bbox[1]:
                 items.append(pending.pop(0)[1])
                 open_para = None
@@ -177,8 +189,13 @@ def build(doc: Doc, pdf_path: Path) -> Built:
         for _, img in pending:
             items.append(img)
             open_para = None
+        for _, h in synth:
+            items.append(h)
+            emitted.add(id(h))
+            open_para = None
 
     items = _endnotes(items, ctx)
+    items = fix_levels(items, _title_text, typographic=ctx.heading_source == "оформление")
     book = Book(
         title=_title(doc),
         lang=doc.stats.get("lang", "ru"),
@@ -190,7 +207,7 @@ def build(doc: Doc, pdf_path: Path) -> Built:
     )
     if ctx.binaries and doc.pages and (not by_page.get(0) or ctx.stats["ocr_cover"]):
         book.cover_id = ctx.binaries[0].id
-    return Built(book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses)
+    return Built(book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses, ctx.structure)
 
 
 # --- словарь документа ------------------------------------------------------------------
@@ -1114,111 +1131,39 @@ def _norm(s: str) -> str:
     return " ".join(words(s))
 
 
-def _match_toc(doc: Doc, by_page: dict[int, list[Line]], ctx: Ctx) -> dict[str, Item]:
-    """Найти строки заголовков по закладкам. Возвращает id строки -> Item заголовка
-    (у второй и следующих строк того же заголовка — тот же Item)."""
+def _headings(doc: Doc, by_page: dict[int, list[Line]], ctx: Ctx) -> dict[str, Item]:
+    """Заголовки (`headings.find`): id строки -> Item заголовка (у всех строк одного
+    заголовка — один Item); заголовки без строк — в `ctx.synthetic` по страницам."""
+    found = find_headings(doc, by_page, ctx.body_size)
+    ctx.heading_source = found.source
+    ctx.structure = {
+        "source": found.source,
+        "why": found.why,
+        "expected": [(e.level, e.title) for e in found.expected if e.title.strip()],
+    }
+    ctx.stats.update(found.stats)
+    ctx.dropped.update(found.dropped)
     out: dict[str, Item] = {}
-    last_page = 0
-    used: set[str] = set()
-    prev_item: Item | None = None
-    prev_last_line: Line | None = None
-    for t in doc.toc:
-        want = _norm(t.title)
-        if not want:
-            continue
-        pages = (
-            [t.page, t.page + 1, t.page - 1]
-            if t.page >= 0
-            else list(range(last_page, min(len(doc.pages), last_page + 40)))
-        )
-        found: list[Line] | None = None
-        # сначала страница закладки и соседние; не нашли — дальше по книге от последнего
-        # найденного заголовка (закладки сборников часто указывают на страницу «Содержания»)
-        start = max(last_page, t.page)
-        tail = [p for p in range(start, min(len(doc.pages), start + 15)) if p not in pages]
-        for p in pages + tail:
-            if p < 0 or p >= len(doc.pages):
-                continue
-            lines = [ln for ln in by_page.get(p, []) if ln.role == BODY and ln.id not in used]
-            found = _find_lines(lines, want, ctx)
-            if found:
-                if p not in pages:
-                    ctx.stats["toc_moved"] += 1
-                break
-        if not found:
-            # закладка без напечатанного заголовка («Front Matter»): заголовок из её текста
-            # в начало её страницы — навигация как в PDF; источника у него нет
-            ctx.stats["toc_synthetic"] += 1
-            if 0 <= t.page < len(doc.pages):
-                item = Item("heading", [], level=t.level, title=[Para([Text(t.title.strip())])])
-                ctx.synthetic.setdefault(t.page, []).append(item)
-            prev_item = None
-            continue
-        ctx.stats["toc_matched"] += 1
-        last_page = found[0].page
-        title = Para(_sanitize_inlines(_join_title(found)), [ln.id for ln in found])
-        # «Глава 1» + «Экскурс…»: соседние закладки одного уровня подряд — один заголовок
-        if (
-            prev_item is not None
-            and prev_last_line is not None
-            and prev_item.level == t.level
-            and _adjacent(prev_last_line, found[0], by_page)
-        ):
-            prev_item.title.append(title)
-            prev_item.sources += title.sources
-            item = prev_item
-        else:
-            item = Item("heading", list(title.sources), level=t.level, title=[title])
-        for ln in found:
+    for h in {id(h): h for h in found.by_line.values()}.values():
+        lines = h.lines
+        # «3» / «Глава 1» отдельной строкой над названием — отдельный абзац заголовка
+        parts = [lines[:1], lines[1:]] if len(lines) > 1 and is_label(lines[0].text) else [lines]
+        title = [Para(_sanitize_inlines(_join_title(p)), [ln.id for ln in p]) for p in parts]
+        item = Item("heading", [ln.id for ln in lines], level=h.level, title=title)
+        for ln in lines:
             out[ln.id] = item
-            used.add(ln.id)
-        prev_item, prev_last_line = item, found[-1]
+    for page, hs in found.synthetic.items():
+        for h in hs:
+            if h.lines:  # найденный заголовок, которому место не по порядку потока PDF
+                item = out[h.lines[0].id]
+            else:
+                item = Item("heading", [], level=h.level, title=[Para([Text(h.title)])])
+            ctx.synthetic.setdefault(page, []).append((h.y, item))
     return out
 
 
-def _adjacent(a: Line, b: Line, by_page: dict[int, list[Line]]) -> bool:
-    """Между строками a и b нет других строк текста."""
-    if a.page != b.page:
-        return False
-    lines = [ln for ln in by_page[a.page] if ln.role == BODY]
-    ia, ib = lines.index(a), lines.index(b)
-    return ib == ia + 1
-
-
-def _find_lines(lines: list[Line], want: str, ctx: Ctx) -> list[Line] | None:
-    best: tuple[float, list[Line]] | None = None
-    for i in range(len(lines)):
-        acc = ""
-        for j in range(i, min(i + 5, len(lines))):
-            acc = (acc + " " + _norm(lines[j].text)).strip()
-            if not acc:
-                break
-            if acc == want:
-                cand = lines[i : j + 1]
-                if _heading_like(cand, ctx):
-                    return cand
-            if not want.startswith(acc):
-                r = SequenceMatcher(None, acc, want).ratio()
-                if r > 0.9 and _heading_like(lines[i : j + 1], ctx):
-                    if best is None or r > best[0]:
-                        best = (r, lines[i : j + 1])
-                break
-    return best[1] if best else None
-
-
-def _heading_like(lines: list[Line], ctx: Ctx) -> bool:
-    """Заголовок выделен: крупнее, полужирный или капсом. Строка печатного оглавления — нет."""
-    ln = lines[0]
-    t = ln.text.strip()
-    if re.search(r"(\.{3,}|…)\s*\d+$|\s\d{1,4}$", t):
-        return False  # «Введение ....... 7»
-    return (
-        ln.size >= ctx.body_size + 0.4
-        or _all_bold(ln)
-        or (t.isupper() and len(t) > 3)
-        or len(lines) == 1
-        and len(t) < 80
-    )
+def _title_text(it: Item) -> str:
+    return " ".join(_plain(p.inlines) for p in it.title).strip()
 
 
 def _join_title(lines: list[Line]) -> list[Inline]:
@@ -1229,37 +1174,6 @@ def _join_title(lines: list[Line]) -> list[Inline]:
             out.append(Text(" "))
         out.append(Text(t))
     return _merge(out)
-
-
-def _size_headings(doc: Doc, ctx: Ctx) -> dict[str, Item]:
-    """Без закладок: заголовки — одиночные строки крупнее основного кегля, уровни по кеглю."""
-    cand: dict[float, int] = Counter()
-    for ln in doc.lines:
-        if ln.role == BODY and ln.size >= ctx.body_size * 1.15 and len(ln.text.strip()) < 120:
-            cand[round(ln.size)] += 1
-    sizes = sorted((s for s, c in cand.items() if c <= max(3, len(doc.pages))), reverse=True)
-    level = {s: i + 1 for i, s in enumerate(sizes[:3])}
-    out: dict[str, Item] = {}
-    prev: tuple[Item, Line] | None = None
-    for ln in doc.lines:
-        lv = level.get(round(ln.size)) if ln.role == BODY else None
-        if lv is None or len(ln.text.strip()) >= 120 or not ln.text.strip():
-            if ln.role == BODY:
-                prev = None
-            continue
-        title = Para(_sanitize_inlines(_join_title([ln])), [ln.id])
-        if prev is not None and prev[0].level == lv and prev[1].page == ln.page:
-            # заголовок в две строки
-            prev[0].title[-1].inlines += [Text(" ")] + title.inlines
-            prev[0].title[-1].sources.append(ln.id)
-            prev[0].sources.append(ln.id)
-            out[ln.id] = prev[0]
-        else:
-            item = Item("heading", [ln.id], level=lv, title=[title])
-            out[ln.id] = item
-            prev = (item, ln)
-            ctx.stats["size_headings"] += 1
-    return out
 
 
 # --- секции -----------------------------------------------------------------------------

@@ -189,3 +189,18 @@ def test_notes_warns_on_unlinked_sup_marks():
     c = checks.check_notes(book)
     assert c.numbers["sup_marks"] == 6
     assert c.status == checks.WARN and "не распознаны" in c.summary
+
+
+def test_headers_repeated_leak_warns():
+    """Один и тот же колонтитул 5 раз в тексте — ⚠️, даже если это меньше 5% страниц."""
+    from pdf2fb2.extract import HEADER
+
+    doc = _doc("Access for free at openstax.org", "body text")
+    doc.lines[0].role = HEADER
+    doc.pages = [Page(i, 100, 100) for i in range(400)]
+    leak = [para("Access for free at openstax.org", f"p0001l{i:03d}") for i in range(5)]
+    book = Book("t", "en", sections=[Section(title=[para("Book")], content=leak)])
+    c = checks.check_headers(doc, book)
+    assert c.status == checks.WARN and "5 раз" in c.details[0], c
+    c = checks.check_headers(doc, Book("t", "en", sections=[Section(content=leak[:4])]))
+    assert c.status == checks.OK

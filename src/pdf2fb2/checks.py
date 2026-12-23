@@ -261,11 +261,12 @@ def _sup_marks(inlines: list[Inline]) -> tuple[int, bool]:
     n, end, before = 0, False, ""
     for i, (t, sup) in enumerate(flat):
         if sup and _MARK.fullmatch(t.strip()):
-            if re.search(r"[^\W\d_]{2}[»”\")]?$", before):
+            # слово от трёх букв (возможно, с кавычкой): «πr³», «(5x−5)²» — степени
+            if re.search(r"(^|[\s(«“\"])[^\W\d_]{3,}[»”\")]?$", before):
                 n += 1
                 rest = "".join(x for x, _ in flat[i + 1 :]).strip()
                 end = not rest
-        before = (before + t)[-8:]
+        before = (before + t)[-40:]
     return n, end
 
 
@@ -394,7 +395,10 @@ _LABEL = re.compile(r"^\s*(\d{1,3}|[*∗]{1,3}|[†‡§])\s*$")
 
 def _line_text(ln: Line) -> str:
     """Текст строки для сверки: надстрочные метки сносок выкинуты (в книге это ссылки),
-    прочий надстрочный текст отделён пробелами (в книге он в <sup>)."""
+    прочий надстрочный текст отделён пробелами (в книге он в <sup>). Метка сноски отдельной
+    строкой («2» левее текста сноски) уходит в заголовок сноски — тоже необязательна."""
+    if _LABEL.match(ln.text):
+        return f" \x00{ln.text.strip()} "
     out: list[str] = []
     for s in ln.spans:
         sup = bool(s.flags & 1) or s.size < 0.8 * ln.size
@@ -671,13 +675,24 @@ def check_headers(doc: Doc, book: Book) -> Check:
         if p.kind in ("para", "subtitle") and p.text and norm_key(p.text) in keys
     ]
     # название статьи на её первой странице совпадает с колонтитулом — это нормально;
-    # подозрительно, только если таких абзацев много (колонтитул не распознан как колонтитул)
+    # подозрительно, если таких абзацев много или один и тот же текст повторяется
+    # (OpenStax: «Access for free at openstax.org» 22 раза на 987 страниц — ниже 5%)
+    same = Counter(norm_key(t) for t in leaked)
+    repeated = [(k, n) for k, n in same.most_common() if n >= HEADER_REPEAT]
+    bad = len(leaked) > max(5, 0.05 * len(doc.pages)) or bool(repeated)
+    first = {norm_key(t): t for t in reversed(leaked)}
+    details = [f"«{first[k]}» — {n} раз" for k, n in repeated]
+    details += [f"«{t}»" for t in leaked if same[norm_key(t)] < HEADER_REPEAT]
     return Check(
         "колонтитулы",
-        WARN if len(leaked) > max(5, 0.05 * len(doc.pages)) else OK,
+        WARN if bad else OK,
         f"выброшено {sum(ln.role == HEADER for ln in doc.lines)}; в тексте осталось {len(leaked)}",
-        [f"«{t}»" for t in leaked],
+        details,
+        {"leaked": len(leaked), "repeated": sum(n for _, n in repeated)},
     )
+
+
+HEADER_REPEAT = 5  # один и тот же колонтитул столько раз в тексте — не случайность
 
 
 BROKEN_WARN = 0.15  # доля абзацев, оборванных посреди предложения

@@ -191,3 +191,37 @@ def test_margin_mark_moved_out_of_paragraph(tmp_path):
     assert texts[:2] == [texts[0], "M. N."], texts
     assert "things too; but demonstration" in texts[0], texts
     assert built.blocks.applied["помета на полях вынесена из абзаца"] == 5
+
+
+def test_subscript_is_sub_not_sup(tmp_path):
+    """Мелкая цифра ниже строки — индекс («PSL₂», «log₂»): `sub`, а не `sup` — иначе проверка
+    «сноски» примет её за метку нераспознанной сноски."""
+    from conftest import line
+
+    from pdf2fb2.book import Styled
+
+    doc = pymupdf.open()
+    pg = doc.new_page(width=420, height=600)
+    line(
+        pg,
+        80,
+        [
+            ("the group PSL", 10, 0),
+            ("2", 6, -2),
+            (" acts and Kommunist", 10, 0),
+            ("1", 6, 4),
+            (" was published", 10, 0),
+        ],
+        justify=False,
+    )
+    pdf = tmp_path / "s.pdf"
+    doc.save(pdf)
+    built = build(extract(pdf), pdf)
+    styled = [
+        (x.style, checks._inline_text(x.children).strip())
+        for s in built.book.sections
+        for p in s.content
+        for x in p.inlines
+        if isinstance(x, Styled)
+    ]
+    assert styled == [("sub", "2"), ("sup", "1")], styled

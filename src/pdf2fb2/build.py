@@ -305,22 +305,34 @@ def _vocab(doc: Doc) -> tuple[Counter[str], Counter[str]]:
 # --- текст строки -> строчные элементы --------------------------------------------------
 
 
-def _span_style(s: Span, line_size: float) -> str | None:
-    raised = s.size < 0.8 * line_size
-    if s.flags & 1 or raised:
+def _span_style(s: Span, line_size: float, base: float | None = None) -> str | None:
+    """Надстрочный (флаг PDF или мелкий кегль) или подстрочный: мелкий span, низ которого
+    ниже низа основного текста строки (`base`) — индекс «PSL₂», «log₂», а не метка сноски."""
+    small = s.size < 0.8 * line_size
+    if small and not s.flags & 1 and base is not None and s.y1 > base + 0.05 * line_size:
+        return "sub"
+    if s.flags & 1 or small:
         return "sup"
     return None
+
+
+def _base(ln: Line) -> float | None:
+    """Низ основного текста строки — медиана низа span обычного кегля."""
+    ys = [s.y1 for s in ln.spans if s.text.strip() and s.size >= 0.8 * ln.size]
+    return statistics.median(ys) if ys else None
 
 
 def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[Inline]:
     """Строка -> inlines: курсив/полужирный, надстрочные; маркеры сносок -> NoteRef."""
     size = ln.size
+    base = _base(ln)
     out: list[Inline] = []
     for s in ln.spans:
         text = s.text  # мягкие переносы решаются при склейке строк
         if not text:
             continue
-        sup = _span_style(s, size) == "sup"
+        style = _span_style(s, size, base)
+        sup = style == "sup"
         m = _NOTE_LABEL.match(text) if sup else None
         if m and m.group(1) in labels:
             # каждая сноска — один маркер; повторная «2» на странице — это степень
@@ -336,8 +348,8 @@ def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[
             ctx.stats["note_refs"] += 1
             continue
         node: Inline = Text(text)
-        if sup and text.strip():
-            node = Styled("sup", [node])
+        if style and text.strip():
+            node = Styled(style, [node])
         if s.italic and text.strip():
             node = Styled("emphasis", [node])
         if s.bold and text.strip() and not _all_bold(ln):
@@ -1348,7 +1360,7 @@ def _join_title(lines: list[Line]) -> list[Inline]:
                 t = t.lstrip()
             if k == len(spans) - 1:
                 t = t.rstrip()
-            sup = _span_style(sp, ln.size) == "sup" and _NOTE_LABEL.match(t)
+            sup = _span_style(sp, ln.size, _base(ln)) == "sup" and _NOTE_LABEL.match(t)
             out.append(Styled("sup", [Text(t.strip())]) if sup else Text(t))
     return _merge(out)
 

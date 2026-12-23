@@ -22,11 +22,14 @@ from pdf2fb2.book import (
     Binary,
     Book,
     Cell,
+    Cite,
+    Epigraph,
     Image,
     Inline,
     Note,
     NoteRef,
     Para,
+    Poem,
     Section,
     Styled,
     Table,
@@ -52,6 +55,8 @@ class Item:
     image: Image | None = None
     table: Table | None = None
     subtitle: bool = False
+    block: object | None = None  # готовый блок книги (Cite, Poem, Epigraph) — этап 17
+    lines_inl: list[list[Inline]] = field(default_factory=list)  # строки абзаца (для стихов)
     # состояние открытого абзаца
     last: Line | None = None
     bullet_x: float | None = None
@@ -107,6 +112,7 @@ class Built:
     hyphen_guesses: Counter[tuple[str, str]] = field(default_factory=Counter)
     # откуда взята структура и что обещал источник: (уровень, заголовок) — для проверки
     structure: dict = field(default_factory=dict)
+    blocks: object | None = None  # blocks.Result: виды блоков (этап 17)
 
 
 _BULLET = re.compile(r"^\s*([•▪◦●■–—\-*]|\d{1,2}[.)]|[a-zа-я]\))[\s\t]", re.I)
@@ -118,11 +124,15 @@ _END_PUNCT = tuple('.!?…:;»"”)')
 # --- вход -------------------------------------------------------------------------------
 
 
-def build(doc: Doc, pdf_path: Path, revise: Callable | None = None) -> Built:
+def build(
+    doc: Doc, pdf_path: Path, revise: Callable | None = None, classify: Callable | None = None
+) -> Built:
     """Собрать книгу; плюс счётчики правил и выброшенные строки (для отчёта).
 
     `revise(doc, by_page, found, body_size)` — правка найденных заголовков до сборки
-    (этап 17, `structure.revise`): меняет `found` на месте."""
+    (этап 17, `structure.revise`): меняет `found` на месте.
+    `classify(groups, pdf) -> blocks.Result` — роли групп блоков (этап 17, `blocks`):
+    ставит `Group.role`; без него группы только считаются."""
     pdf = pymupdf.open(pdf_path)
     by_page = doc.page_lines()
     ctx = Ctx(doc, pdf, doc.stats.get("body_size") or 10.0, *_vocab(doc), by_page=by_page)
@@ -201,6 +211,7 @@ def build(doc: Doc, pdf_path: Path, revise: Callable | None = None) -> Built:
 
     items = _endnotes(items, ctx)
     items = fix_levels(items, _title_text, typographic=ctx.heading_source == "оформление")
+    items, block_res = _blockify(items, ctx, classify)
     book = Book(
         title=_title(doc),
         lang=doc.stats.get("lang", "ru"),
@@ -212,7 +223,7 @@ def build(doc: Doc, pdf_path: Path, revise: Callable | None = None) -> Built:
     )
     if ctx.binaries and doc.pages and (not by_page.get(0) or ctx.stats["ocr_cover"]):
         book.cover_id = ctx.binaries[0].id
-    return Built(book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses, ctx.structure)
+    return Built(book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses, ctx.structure, block_res)
 
 
 # --- словарь документа ------------------------------------------------------------------
@@ -344,6 +355,7 @@ def _append_line(
     item: Item, ln: Line, pno: int, labels: dict[str, str], ctx: Ctx, joiner: str | None = None
 ) -> None:
     new = _line_inlines(ln, pno, labels, ctx)
+    item.lines_inl.append(list(new))
     if item.inlines and joiner == "":
         tail = _last_text(item.inlines)
         head = _first_text(new)
@@ -484,6 +496,8 @@ def _break_reason(item: Item, ln: Line, m: Margins, ctx: Ctx) -> str | None:
         return "bullet"
     if abs(size - prev.size) > 1.2:
         return "size"  # сменился кегль: цитата, подпись, сноска
+    if abs(size - prev.size) >= 0.3 and _font_change(prev, ln):
+        return "font"  # другая гарнитура и кегль: врезка, пояснение мелким шрифтом
     if _is_subtitle(ln, ctx):
         return "subtitle"
     same_page = prev.page == ln.page
@@ -512,6 +526,25 @@ def _break_reason(item: Item, ln: Line, m: Margins, ctx: Ctx) -> str | None:
     if _indented(ln, m, em) and ln.bbox[0] > prev.bbox[0] + 0.6 * em:
         return "indent"  # красная строка (сдвиг и от поля, и от прошлой строки)
     return None
+
+
+def _line_family(ln: Line) -> str | None:
+    """Гарнитура строки, если ею набрано ≥ 80% знаков (моноширинный — None)."""
+    c: Counter[str] = Counter()
+    for sp in ln.spans:
+        if sp.text.strip():
+            if sp.mono:
+                return None
+            c[_family(sp.font)] += len(sp.text.strip())
+    if not c:
+        return None
+    fam, n = c.most_common(1)[0]
+    return fam if n >= 0.8 * sum(c.values()) else None
+
+
+def _font_change(prev: Line, ln: Line) -> bool:
+    a, b = _line_family(prev), _line_family(ln)
+    return a is not None and b is not None and a != b
 
 
 def _indented(ln: Line, m: Margins, em: float) -> bool:
@@ -1222,6 +1255,201 @@ def _heading_refs(h: Item, labels: dict[str, str], ctx: Ctx) -> None:
         p.inlines = res
 
 
+# --- виды блоков (этап 17) --------------------------------------------------------------
+
+
+EPIGRAPH_VERSES = 16  # стихи под заголовком длиннее — уже не эпиграф
+
+
+def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[list[Item], object]:
+    """Группы блоков по оформлению → роли (модель через `classify`) → элементы книги."""
+    from pdf2fb2 import blocks as B
+
+    res = B.Result()
+    lines = ctx._lines or {ln.id: ln for ln in ctx.doc.lines}
+    ctx._lines = lines
+    body_fam = _family(ctx.doc.stats.get("body_font", ""))
+    paras: list[B.ParaInfo] = []
+    for i, it in enumerate(items):
+        if it.kind != "para" or not it.sources:
+            continue
+        lns = [lines[s] for s in it.sources if s in lines]
+        # код (моноширинный не основным шрифтом) — не блок; у скана с текстовым слоем
+        # (GlyphLessFont) моноширинный весь текст
+        if not lns or all(_is_code(ln) and B._dominant_family([ln]) != body_fam for ln in lns):
+            continue
+        page = ctx.doc.pages[lns[0].page]
+        paras.append(
+            B.ParaInfo(
+                i,
+                lns,
+                _plain(it.inlines),
+                subtitle=it.subtitle,
+                bullet=it.bullet_x is not None,
+                # скан с текстовым слоем (GlyphLessFont): шрифта нет, кегль по рамкам слов
+                scanned=bool(page.scanned or page.ocr)
+                or B._dominant_family(lns) == "glyphlessfont",
+            )
+        )
+    frames = B.frames(ctx.flow, body_fam, ctx.body_size)
+    art_cache: dict[int, B.PageArt] = {}
+
+    def art(p: int):
+        if p not in art_cache:
+            art_cache[p] = B.page_art(ctx.pdf, p, frames.get(p))
+        return art_cache[p]
+
+    after = {i + 1 for i, it in enumerate(items) if it.kind == "heading"}
+    groups = B.find_groups(paras, body_fam, ctx.body_size, frames, art, after)
+    res.groups = len(groups)
+    if classify is not None and groups:
+        res = classify(groups, ctx.pdf) or res
+        res.groups = len(groups)
+    blocks = {b.start: (b, g) for g in groups if g.role for b in g.blocks}
+    out: list[Item] = []
+    skip: set[int] = set()
+    n_margin = 0
+    last_cite = ""  # роль врезки, которой кончается `out` (продолжение — в ту же цитату)
+    for i, it in enumerate(items):
+        if out and out[-1].kind != "block":
+            last_cite = ""
+        if i in skip:
+            continue
+        if i not in blocks:
+            out.append(it)
+            continue
+        b, g = blocks[i]
+        role = g.role
+        if role in ("обычный текст", "заголовок") or B.is_caption(b.header):
+            out.extend(items[b.start : b.end])
+            skip.update(range(b.start, b.end))
+            continue
+        skip.update(range(b.start, b.end))
+        src = items[b.start : b.end]
+        paras_ = [Para(_sanitize_inlines(x.inlines), list(x.sources)) for x in src]
+        prev = out[-1] if out and out[-1].kind == "para" else None
+        nxt = items[b.end] if b.end < len(items) and items[b.end].kind == "para" else None
+        mid = (
+            prev is not None
+            and nxt is not None
+            and b.end not in blocks
+            and B.broken(prev.inlines)
+            and B.continues(nxt.inlines)
+        )
+        res.applied[role] += 1
+        if role == "заметка на полях" and prev is not None:
+            n_margin += 1
+            nid = f"margin{n_margin}"
+            ctx.notes.append(Note(nid, str(n_margin), paras_))
+            prev.inlines = _merge([*prev.inlines, NoteRef(nid, str(n_margin))])
+            item = None
+        elif role == "рубрика на полях":
+            inl: list[Inline] = []
+            for p in paras_:
+                inl += ([Text(" ")] if inl else []) + p.inlines
+            item = Item("para", [s for p in paras_ for s in p.sources], _merge(inl))
+            item.subtitle = True
+        elif role == "эпиграф" and out and out[-1].kind in ("heading", "epigraph"):
+            short = len(paras_) >= 2 and len(_plain(paras_[-1].inlines)) <= 60
+            author = [paras_.pop()] if short else []
+            item = Item("epigraph", block=Epigraph(paras_, author))
+        elif role == "стихи":
+            verses = [
+                Para(_sanitize_inlines(_merge(inl)), [sid])
+                for x in src
+                for inl, sid in zip(x.lines_inl, x.sources, strict=False)
+            ]
+            if sum(len(x.lines_inl) for x in src) != sum(len(x.sources) for x in src):
+                verses = paras_
+            under = out and out[-1].kind in ("heading", "epigraph")
+            prose_next = nxt is not None and b.end not in blocks
+            if under and prose_next and len(verses) <= EPIGRAPH_VERSES:
+                # короткие стихи между заголовком и прозой — эпиграф (подпись — последняя
+                # короткая строка после пустой: «Солдатская песня.», «Пушкин»)
+                item = Item("epigraph", block=Epigraph([], poem=Poem([verses])))
+                res.applied["стихи"] -= 1
+                res.applied["эпиграф из стихов"] += 1
+            else:
+                item = Item("block", block=Poem([verses]))
+        else:
+            if role == "эпиграф":
+                res.rejected.append(
+                    f"эпиграф не в начале раздела (стр. {b.page + 1}) — оформлен как цитата"
+                )
+            if role == last_cite and not b.header and not mid and isinstance(out[-1].block, Cite):
+                # продолжение той же врезки другим оформлением (пункты «1.», «(b)», таблица)
+                out[-1].block.paras += paras_
+                continue
+            if role == "врезка" and paras_ and (b.header or len(_plain(paras_[0].inlines)) <= 120):
+                paras_[0] = B.strong_header(paras_[0])
+            item = Item("block", block=Cite(paras_))
+            if role in ("врезка", "письмо"):
+                last_cite = role
+        if mid and prev is not None and nxt is not None:
+            # абзац, разрезанный блоком: склеить, блок — после абзаца
+            _join_items(prev, nxt, ctx)
+            skip.add(b.end)
+            res.joined += 1
+            if item is not None and role == "рубрика на полях":
+                out.insert(len(out) - 1, item)
+            elif item is not None:
+                out.append(item)
+            continue
+        if item is not None:
+            out.append(item)
+    res.applied = +res.applied  # без нулей (стихи, ставшие эпиграфом)
+    _block_checks(out, groups, ctx, res, body_fam)
+    return out, res
+
+
+def _join_items(a: Item, b: Item, ctx: Ctx) -> None:
+    """Склеить абзац `a` с продолжением `b` (перенос — по словарю, как при сборке)."""
+    tail = _last_text(a.inlines)
+    head = _first_text(b.inlines)
+    joiner = " "
+    if tail is not None and head is not None:
+        t, h = tail.text.rstrip(), head.text.lstrip()
+        joiner, t = _dehyphenate(t, h, ctx)
+        tail.text, head.text = t, h
+    a.inlines = _merge(a.inlines + ([Text(joiner)] if joiner else []) + b.inlines)
+    a.sources += b.sources
+    a.lines_inl += b.lines_inl
+
+
+def _block_checks(out: list[Item], groups: list, ctx: Ctx, res, body_fam: str) -> None:
+    """Блок не посреди абзаца; граница блока — там, где меняется оформление."""
+    from pdf2fb2 import blocks as B
+
+    lines = ctx._lines
+    for k, it in enumerate(out):
+        if it.kind not in ("block", "epigraph") and not (it.kind == "para" and it.subtitle):
+            continue
+        prev = out[k - 1] if k > 0 and out[k - 1].kind == "para" else None
+        nxt = out[k + 1] if k + 1 < len(out) and out[k + 1].kind == "para" else None
+        if prev is not None and nxt is not None and not prev.subtitle:
+            if B.broken(prev.inlines) and B.continues(nxt.inlines):
+                page = lines[nxt.sources[0]].page + 1 if nxt.sources else 0
+                res.mid_para.append(f"блок между частями абзаца (стр. {page})")
+    for g in groups:
+        if not g.role or g.role in ("обычный текст", "заголовок") or g.sig[0] == "скан":
+            continue
+        fam, size = g.sig[0], g.sig[1]
+        for b in g.blocks:
+            if B.is_caption(b.header):
+                continue
+            ends = [b.lines[0], b.lines[-1]]
+            odd = [
+                ln
+                for ln in ends
+                if _line_family(ln) not in (None, fam) and abs(ln.size - size) >= 0.3
+            ]
+            if odd:
+                res.borders.append(
+                    f"стр. {b.page + 1}: «{odd[0].text.strip()[:50]}» — строка другого"
+                    f" оформления внутри блока «{g.key}»"
+                )
+
+
 # --- секции -----------------------------------------------------------------------------
 
 
@@ -1242,6 +1470,19 @@ def _nest(items: list[Item]) -> list[Section]:
         elif it.kind == "para":
             inl = _sanitize_inlines(it.inlines)
             stack[-1][1].content.append(Para(inl, it.sources, subtitle=it.subtitle))
+        elif it.kind == "epigraph" and isinstance(it.block, Epigraph):
+            sec = stack[-1][1]
+            if sec.content or sec is root:
+                ep = it.block
+                if ep.poem is not None:
+                    sec.content.append(ep.poem)
+                    sec.content.extend(ep.author)
+                else:
+                    sec.content.append(Cite(ep.paras, ep.author))
+            else:
+                sec.epigraphs.append(it.block)
+        elif it.kind == "block" and it.block is not None:
+            stack[-1][1].content.append(it.block)
     if not root.content:
         return [Section()]
     # корень без заголовка: его вложенные секции поднимаем наверх

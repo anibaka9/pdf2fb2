@@ -100,17 +100,23 @@ class Cite:
 
 
 @dataclass
-class Epigraph:
-    paras: list[Para]
-    author: list[Para] = field(default_factory=list)
-    sources: list[str] = field(default_factory=list)
-
-
-@dataclass
 class Poem:
     stanzas: list[list[Para]]
     title: list[Para] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Epigraph:
+    paras: list[Para]
+    author: list[Para] = field(default_factory=list)
+    sources: list[str] = field(default_factory=list)
+    poem: Poem | None = None  # стихотворный эпиграф: строки — здесь, `paras` пуст
+
+    def texts(self) -> list[Para]:
+        """Все абзацы эпиграфа: проза, строки стихов, подпись."""
+        verses = [p for st in self.poem.stanzas for p in st] if self.poem else []
+        return self.paras + verses + self.author
 
 
 Block = Para | EmptyLine | Image | Table | Cite | Poem

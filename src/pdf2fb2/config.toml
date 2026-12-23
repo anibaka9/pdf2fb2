@@ -38,6 +38,12 @@ max_tokens = 8000
 reasoning_effort = "none"
 json = true
 
+[stages.blocks]  # этап 17: роли групп блоков по образцам (текст + картинки), один вызов
+model = "qwen3.8-flash"
+max_tokens = 4000
+reasoning_effort = "none"
+timeout = 180
+
 [stages.vision]  # страница картинкой: формулы, таблицы, сомнительные места
 model = "qwen3.8-flash"
 max_tokens = 8000

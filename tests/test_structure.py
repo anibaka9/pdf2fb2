@@ -119,23 +119,59 @@ def test_model_edits_applied_and_checked(tmp_path):
 
     built = build(doc, pdf, revise=revise)
     titles = [(e.level, e.title) for e in from_book(built.book)]
-    assert titles == [(1, "Chapter One"), (2, "1.1 Basics"), (3, "1.2 Details")], titles
+    assert titles == [
+        (1, "Chapter One"),
+        (2, "1.1 Basics"),
+        (3, "1.2 Details"),
+        (1, "Chapter Two"),
+    ], titles
     assert res.added_count == 2
-    assert len(res.removed) == 1 and "Chapter Two" in res.removed[0]
+    assert not res.removed  # закладку модель не снимает
+    assert any("не снимается" in x for x in res.rejected)
     assert any("4 → 3" in x for x in res.relevelled)
     rejected = " ".join(res.rejected)
     assert "не совпадает" in rejected and "p0099l001" in rejected and "h99" in rejected
-    # «структура» сверяет с источником + добавленными, без снятой главы
+    # «структура» сверяет с источником + добавленными
     report = checks.run(doc, built.book, extra_dropped=built.dropped, structure=built.structure)
     st = next(c for c in report.checks if c.name == "структура")
-    assert st.numbers["expected"] == 3 and st.numbers["matched"] == 3, st
+    assert st.numbers["expected"] == 4 and st.numbers["matched"] == 4, st
     assert st.status == checks.OK, st
-    # текст не потерян: снятая глава стала абзацем
     prov = next(c for c in report.checks if c.name == "происхождение")
     assert prov.status == checks.OK, prov
     chk = structure.check(res)
-    assert chk.numbers["added"] == 2 and chk.numbers["rejected"] == 3
-    assert any(d.startswith("снят:") for d in chk.details)
+    assert chk.numbers["added"] == 2 and chk.numbers["rejected"] == 4
+
+
+def test_typographic_heading_can_be_removed(tmp_path):
+    """Заголовок, найденный кодом по оформлению (не навигация автора), модель снимает:
+    строка становится абзацем, текст на месте."""
+    doc = pymupdf.open()
+    for k, head in enumerate(["Chapter One", "Chapter Two", "Chapter Three"]):
+        pg = doc.new_page(width=420, height=600)
+        pg.insert_text((40, 60), head, fontsize=16, fontname="tibo")
+        y = 90
+        for t in body_lines(k, 12):
+            pg.insert_text((40, y), t[0].upper() + t[1:], fontsize=10, fontname="tiro")
+            y += 14
+    pdf = tmp_path / "t.pdf"
+    doc.save(pdf)
+    d = extract(pdf)
+
+    def answer(prompt):
+        return {"remove": [{"heading": _keys(prompt)["Chapter Two"], "why": "тест"}]}
+
+    res = structure.Result()
+
+    def revise(dd, bp, found, size):
+        nonlocal res
+        assert found.source == "оформление"
+        res = structure.revise(dd, bp, found, size, FakeClient(answer), "Book")
+
+    built = build(d, pdf, revise=revise)
+    assert [e.title for e in from_book(built.book)] == ["Chapter One", "Chapter Three"]
+    assert len(res.removed) == 1
+    report = checks.run(d, built.book, extra_dropped=built.dropped, structure=built.structure)
+    assert next(c for c in report.checks if c.name == "происхождение").status == checks.OK
 
 
 def test_missing_heading_after_model_is_reported(tmp_path):

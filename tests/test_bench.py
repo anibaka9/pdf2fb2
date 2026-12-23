@@ -114,3 +114,19 @@ def test_cli_bench_twice_compares(tmp_path, book_pdf, capsys):
     saved = sorted((tmp_path / "runs").glob("*.json"))
     assert len(saved) >= 1
     assert json.loads(saved[-1].read_text())["books"][0]["name"] == "synthetic-book"
+
+
+def test_previous_prefers_main_revision(tmp_path):
+    """Параллельные сессии пишут в одну папку: сравнивать с последним прогоном на ревизии
+    из main, а не с чужой веткой; без таких — с последним."""
+    runs = tmp_path / "runs"
+    m = bench.save(
+        {"time": "2026-12-01T10:00:00", "revision": "m1", "llm": True, "books": []}, runs
+    )
+    bench.save({"time": "2026-12-02T10:00:00", "revision": "b1", "llm": True, "books": []}, runs)
+    x = bench.save(
+        {"time": "2026-12-03T10:00:00", "revision": "m1-dirty", "llm": True, "books": []}, runs
+    )
+    assert bench.previous(runs, llm=True, is_main=lambda r: r == "m1") == m
+    assert bench.previous(runs, llm=True, is_main=lambda r: False) == x
+    assert not bench.on_main("m1-dirty") and not bench.on_main("norev")

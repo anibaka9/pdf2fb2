@@ -59,7 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--no-llm", action="store_true", help="без моделей")
     bench.add_argument("--force", action="store_true", help="пересчитать разведку и OCR")
     bench.add_argument(
-        "--against", type=Path, help="итог, с которым сравнивать (по умолчанию — прошлый)"
+        "--against",
+        type=Path,
+        help="итог, с которым сравнивать (по умолчанию — прошлый на ревизии из main)",
     )
     submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
     submit.add_argument("pdf", type=Path)

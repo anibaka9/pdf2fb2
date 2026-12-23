@@ -234,8 +234,31 @@ def save(result: dict, runs: Path = RUNS) -> Path:
     return path
 
 
-def previous(runs: Path, llm: bool, exclude: Path | None = None) -> Path | None:
-    """Последний прогон в том же режиме (с моделями или без) — с ним и сравнивать."""
+def on_main(rev: str) -> bool:
+    """Ревизия прогона — коммит из `main` (origin/main или локальный), без правок поверх."""
+    if not rev or rev.endswith("-dirty") or rev == "norev":
+        return False
+    here = Path(__file__).parent
+    for ref in ("origin/main", "main"):
+        r = subprocess.run(
+            ["git", "-C", str(here), "merge-base", "--is-ancestor", rev, ref],
+            capture_output=True,
+            check=False,
+        )
+        if r.returncode == 0:
+            return True
+    return False
+
+
+def previous(
+    runs: Path,
+    llm: bool,
+    exclude: Path | None = None,
+    is_main: Callable[[str], bool] = on_main,
+) -> Path | None:
+    """С чем сравнивать: последний прогон в том же режиме (с моделями или без) на ревизии из
+    `main`; если таких нет — просто последний. В `bench-runs` пишут параллельные сессии со
+    своих веток, и «последний вообще» может оказаться чужой незавершённой работой."""
     if not runs.is_dir():
         return None
     cands = []
@@ -247,8 +270,11 @@ def previous(runs: Path, llm: bool, exclude: Path | None = None) -> Path | None:
         except (OSError, json.JSONDecodeError):
             continue
         if d.get("llm", True) == llm and "books" in d:
-            cands.append((d.get("time", ""), f))
-    return max(cands)[1] if cands else None
+            cands.append((d.get("time", ""), f, d.get("revision", "")))
+    if not cands:
+        return None
+    main = [c for c in cands if is_main(c[2])]
+    return max(main or cands)[1]
 
 
 def _fmt(key: str, v, precise: bool = False) -> str:

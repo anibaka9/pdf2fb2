@@ -1,0 +1,362 @@
+"""Регрессионный набор: `pdf2fb2 bench` прогоняет образцы обычным конвейером и сравнивает
+ключевые цифры отчёта и скелет книги с эталоном — с прошлым прогоном.
+
+Книги идут последовательно: модель разметки и tesseract сами занимают все ядра, а траты
+на модели считаются по журналу задания до и после книги. Кэш этапов и ответов модели —
+общий с `convert`, повторный прогон без правок кода почти бесплатный.
+
+По умолчанию берётся только рабочий набор `~/books/samples`; невиденные наборы
+(`~/books/holdout*`) — лишь если их передать явно.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from collections.abc import Callable, Iterable
+from datetime import datetime
+from pathlib import Path
+
+SAMPLES = Path("~/books/samples").expanduser()
+RUNS = Path("~/books/bench-runs").expanduser()
+
+RANK = {"ok": 0, "warn": 1, "fail": 2}
+MARK = {"ok": "✅", "warn": "⚠️", "fail": "❌", None: "—"}
+
+# метрика: (подпись, лучше больше? None — не оценивается, только показывается)
+METRICS: dict[str, tuple[str, bool | None]] = {
+    "coverage": ("покрытие", True),
+    "low_pages": ("стр. <99%", False),
+    "extra": ("лишний текст", False),
+    "broken": ("абзацы оборваны", False),
+    "hyphen": ("абзацы с переносом", False),
+    "headings": ("заголовков", None),
+    "depth": ("глубина", None),
+    "struct_matched": ("пунктов источника найдено", True),
+    "struct_expected": ("пунктов источника", None),
+    "outline_recall": ("скелет: полнота", True),
+    "outline_precision": ("скелет: точность", True),
+    "outline_levels": ("скелет: уровни", True),
+    "notes": ("сносок", None),
+    "note_refs": ("ссылок на сноски", None),
+    "notes_dangling": ("ссылок без сноски", False),
+    "notes_orphan": ("сносок без ссылки", False),
+    "tables": ("таблиц", None),
+    "images": ("рисунков", None),
+    "formulas": ("формул", None),
+    # траты падают до нуля, когда ответы уже в кэше, — это не улучшение: только показываем
+    "cost": ("траты, $", None),
+    "seconds": ("время, с", None),
+}
+
+
+def find_pdfs(paths: Iterable[Path]) -> list[Path]:
+    out: list[Path] = []
+    for p in paths:
+        p = p.expanduser()
+        if p.is_dir():
+            out += sorted(x for x in p.rglob("*") if x.suffix.lower() == ".pdf")
+        elif p.suffix.lower() == ".pdf" and p.is_file():
+            out.append(p)
+    return out
+
+
+def find_reference(directory: Path, stem: str, suffix: str = ".txt") -> Path | None:
+    """Эталон книги: файл с тем же именем, иначе самый длинный, чьё имя — начало имени PDF
+    (эталоны скелетов назывались короче: `Brayant_Kompyuternye-sistemy-a.txt`)."""
+    if not directory.is_dir():
+        return None
+    exact = directory / f"{stem}{suffix}"
+    if exact.is_file():
+        return exact
+    cands = [f for f in directory.glob(f"*{suffix}") if stem.startswith(f.stem)]
+    return max(cands, key=lambda f: len(f.stem)) if cands else None
+
+
+# Точка расширения: эталоны других видов (`<samples>/<папка>/<имя>.txt`) → оценщик
+# (FB2, файл эталона) → словарь цифр. Эталон видов блоков (`blocks/`) готовится; пока его
+# формат не задан, оценщика нет — в итоге отмечается только, что эталон есть.
+SCORERS: dict[str, Callable[[Path, Path], dict] | None] = {"blocks": None}
+
+
+def revision() -> str:
+    here = Path(__file__).parent
+    try:
+        rev = subprocess.run(
+            ["git", "-C", str(here), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "-C", str(here), "status", "--porcelain", "--", "."],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        return rev + ("-dirty" if dirty else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "norev"
+
+
+def _spend(path: Path) -> tuple[int, float]:
+    """Число записей и сумма в журнале трат задания."""
+    if not path.exists():
+        return 0, 0.0
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    return len(lines), sum(json.loads(ln).get("cost", 0.0) for ln in lines)
+
+
+def summarize(report: dict) -> dict:
+    """Ключевые цифры из `report.json`."""
+    by = {c["name"]: c for c in report.get("checks", [])}
+
+    def num(check: str, key: str, default=None):
+        return (by.get(check) or {}).get("numbers", {}).get(key, default)
+
+    m = report.get("metrics", {})
+    return {
+        "status": report.get("status"),
+        "checks": {c["name"]: c["status"] for c in report.get("checks", [])},
+        "coverage": m.get("coverage"),
+        "low_pages": num("покрытие слов", "low_pages"),
+        "extra": m.get("extra"),
+        "broken": num("форма абзацев", "broken"),
+        "hyphen": num("форма абзацев", "hyphen"),
+        "headings": num("структура", "headings"),
+        "depth": num("структура", "depth"),
+        "struct_source": num("структура", "source"),
+        "struct_matched": num("структура", "matched"),
+        "struct_expected": num("структура", "expected"),
+        "notes": m.get("notes"),
+        "note_refs": num("сноски", "refs"),
+        "notes_dangling": num("сноски", "dangling"),
+        "notes_orphan": num("сноски", "orphan"),
+        "tables": m.get("blocks_table"),
+        "images": m.get("blocks_image"),
+        "formulas": m.get("blocks_formula"),
+        "pages": m.get("pages"),
+    }
+
+
+def run_book(pdf: Path, work: Path, llm: bool, samples: Path, force: bool = False) -> dict:
+    from pdf2fb2 import outline
+    from pdf2fb2.pipeline import Job, convert
+
+    job = Job(pdf, work)
+    out = job.dir / "bench" / "book.fb2"
+    spend_log = job.dir / "llm" / "spend.jsonl"
+    n0, c0 = _spend(spend_log)
+    t0 = time.monotonic()
+    row: dict = {"name": pdf.stem, "pdf": str(pdf), "job": job.dir.name}
+    try:
+        convert(pdf, out, work_root=work, force=force, llm=llm)
+    except Exception as e:  # noqa: BLE001 — книга упала, набор идёт дальше
+        row.update(status="error", error=f"{type(e).__name__}: {e}")
+        row["seconds"] = round(time.monotonic() - t0, 1)
+        return row
+    row["seconds"] = round(time.monotonic() - t0, 1)
+    n1, c1 = _spend(spend_log)
+    row["llm_calls"] = n1 - n0
+    row["cost"] = round(c1 - c0, 5)
+    report = json.loads(job.path("report", "report.json").read_text(encoding="utf-8"))
+    row.update(summarize(report))
+    ref = find_reference(samples / "outlines", pdf.stem)
+    if ref is not None:
+        sc = outline.compare(outline.read(out), outline.load_expected(ref))
+        row.update(
+            outline_ref=ref.name,
+            outline_recall=round(sc.recall, 4),
+            outline_precision=round(sc.precision, 4),
+            outline_levels=round(sc.levels, 4),
+            outline_matched=sc.matched,
+            outline_expected=sc.expected,
+            outline_found=sc.found,
+            outline_missing=sc.missing[:20],
+            outline_extra=sc.extra[:20],
+        )
+    for kind, scorer in SCORERS.items():
+        ref = find_reference(samples / kind, pdf.stem)
+        if ref is None:
+            continue
+        row[kind] = scorer(out, ref) if scorer else {"reference": ref.name, "scored": False}
+    return row
+
+
+def run(
+    pdfs: list[Path],
+    work: Path,
+    llm: bool = True,
+    samples: Path = SAMPLES,
+    force: bool = False,
+    log: Callable[[str], None] = print,
+) -> dict:
+    books = []
+    for i, pdf in enumerate(pdfs, 1):
+        log(f"[{i}/{len(pdfs)}] {pdf.name} …")
+        row = run_book(pdf, work, llm, samples, force)
+        log(f"[{i}/{len(pdfs)}] {pdf.name}: {row.get('status')}, {row.get('seconds')} с")
+        books.append(row)
+    return {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "revision": revision(),
+        "llm": llm,
+        "work": str(work),
+        "books": books,
+    }
+
+
+# --- сохранение и сравнение -------------------------------------------------------------
+
+
+def save(result: dict, runs: Path = RUNS) -> Path:
+    runs.mkdir(parents=True, exist_ok=True)
+    stamp = result["time"].replace(":", "").replace("-", "")[:15]
+    mode = "" if result.get("llm", True) else "-nollm"
+    path = runs / f"{stamp}-{result['revision']}{mode}.json"
+    path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    return path
+
+
+def previous(runs: Path, llm: bool, exclude: Path | None = None) -> Path | None:
+    """Последний прогон в том же режиме (с моделями или без) — с ним и сравнивать."""
+    if not runs.is_dir():
+        return None
+    cands = []
+    for f in sorted(runs.glob("*.json")):
+        if exclude is not None and f.resolve() == exclude.resolve():
+            continue
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if d.get("llm", True) == llm and "books" in d:
+            cands.append((d.get("time", ""), f))
+    return max(cands)[1] if cands else None
+
+
+def _fmt(key: str, v, precise: bool = False) -> str:
+    if v is None:
+        return "—"
+    if key in ("coverage", "extra", "broken", "hyphen") or key.startswith("outline_"):
+        if precise:
+            return f"{v:.3%}"
+        return f"{v:.2%}" if key in ("coverage", "extra") else f"{v:.0%}"
+    if key == "cost":
+        return f"{v:.4f}"
+    return str(v)
+
+
+def table(result: dict) -> str:
+    cols = [
+        ("книга", lambda b: b["name"][:28]),
+        ("итог", lambda b: MARK.get(b.get("status"), "💥")),
+        ("покрытие", lambda b: _fmt("coverage", b.get("coverage"))),
+        ("лишнее", lambda b: _fmt("extra", b.get("extra"))),
+        ("обрыв", lambda b: _fmt("broken", b.get("broken"))),
+        ("загол.", lambda b: _fmt("headings", b.get("headings"))),
+        (
+            "источник",
+            lambda b: (
+                f"{b.get('struct_source') or '—'} {b['struct_matched']}/{b['struct_expected']}"
+                if b.get("struct_expected") is not None
+                else (b.get("struct_source") or "—")
+            ),
+        ),
+        (
+            "скелет П/Т/У",
+            lambda b: (
+                "/".join(
+                    _fmt("outline_", b[k])
+                    for k in ("outline_recall", "outline_precision", "outline_levels")
+                )
+                if "outline_recall" in b
+                else "—"
+            ),
+        ),
+        (
+            "сноски",
+            lambda b: (
+                f"{b.get('notes', '—')}/{b.get('note_refs', '—')}"
+                if b.get("notes") is not None
+                else "—"
+            ),
+        ),
+        ("табл.", lambda b: _fmt("tables", b.get("tables"))),
+        ("рис.", lambda b: _fmt("images", b.get("images"))),
+        ("$", lambda b: _fmt("cost", b.get("cost"))),
+        ("с", lambda b: _fmt("seconds", b.get("seconds"))),
+    ]
+    rows = [[h for h, _ in cols]] + [[f(b) for _, f in cols] for b in result["books"]]
+    lines = ["| " + " | ".join(r) + " |" for r in rows]
+    lines.insert(1, "|" + "|".join("---" for _ in cols) + "|")
+    return "\n".join(lines)
+
+
+def _better(key: str, old, new) -> int:
+    """+1 — стало лучше, −1 — хуже, 0 — не изменилось или не оценивается."""
+    if old == new or old is None or new is None:
+        return 0
+    up = METRICS.get(key, ("", None))[1]
+    if up is None:
+        return 0
+    return 1 if (new > old) == up else -1
+
+
+def diff(old: dict, new: dict) -> str:
+    """Что изменилось по каждой книге: статусы проверок и цифры; ↑ — лучше, ↓ — хуже."""
+    prev = {b["name"]: b for b in old.get("books", [])}
+    out: list[str] = []
+    totals = [0, 0]
+    for b in new["books"]:
+        o = prev.get(b["name"])
+        if o is None:
+            out.append(f"- {b['name']}: новая книга в наборе")
+            continue
+        changes: list[str] = []
+        if o.get("status") != b.get("status"):
+            s = RANK.get(b.get("status"), 3) < RANK.get(o.get("status"), 3)
+            totals[0 if s else 1] += 1
+            changes.append(
+                f"{'↑' if s else '↓'} итог {MARK.get(o.get('status'), o.get('status'))}"
+                f" → {MARK.get(b.get('status'), b.get('status'))}"
+            )
+        oc, nc = o.get("checks") or {}, b.get("checks") or {}
+        for name in sorted(set(oc) | set(nc)):
+            a, z = oc.get(name), nc.get(name)
+            if a == z:
+                continue
+            if a is None or z is None:
+                changes.append(f"· {name}: {MARK.get(a, a)} → {MARK.get(z, z)}")
+                continue
+            s = RANK[z] < RANK[a]
+            totals[0 if s else 1] += 1
+            changes.append(f"{'↑' if s else '↓'} {name}: {MARK[a]} → {MARK[z]}")
+        for key, (label, _) in METRICS.items():
+            a, z = o.get(key), b.get(key)
+            if a == z or (a is None and z is None):
+                continue
+            if key == "seconds":  # время шумное: только заметные изменения
+                if a is None or z is None or abs(z - a) < max(5, 0.25 * a):
+                    continue
+            if key == "cost" and a is not None and z is not None and abs(z - a) < 1e-4:
+                continue
+            s = _better(key, a, z)
+            if s:
+                totals[0 if s > 0 else 1] += 1
+            mark = {1: "↑", -1: "↓", 0: "·"}[s]
+            changes.append(f"{mark} {label}: {_fmt(key, a, True)} → {_fmt(key, z, True)}")
+        for key, word in (("outline_missing", "пропал из скелета"), ("outline_extra", "лишний")):
+            gone = [t for t in b.get(key) or [] if t not in (o.get(key) or [])]
+            if gone:
+                changes.append(f"  {word}: " + "; ".join(f"«{t[:50]}»" for t in gone[:5]))
+        if changes:
+            out.append(f"- {b['name']}:\n" + "\n".join(f"    {c}" for c in changes))
+    for name in prev.keys() - {b["name"] for b in new["books"]}:
+        out.append(f"- {name}: нет в этом прогоне")
+    head = (
+        f"Сравнение с {old.get('time')} ({old.get('revision')}):"
+        f" лучше {totals[0]}, хуже {totals[1]}"
+    )
+    return head + ("\n" + "\n".join(out) if out else "\nбез изменений")

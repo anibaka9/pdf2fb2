@@ -134,3 +134,25 @@ def test_images_lifted_out_of_paragraph():
     ]
     # формула между «We get» и «where…» стоит на месте
     assert sec.content[3] is form
+
+
+def test_proofread_merges_inside_cite():
+    """Врезка (этап 17): строки внутри `cite` склеиваются так же, как в потоке (OpenStax:
+    «…they would eat and sleep. On the» / «surface of this house…»), шапка — нет."""
+    from pdf2fb2.book import Cite, Para, Styled, Text
+
+    head = Para([Styled("strong", [Text("The Aztec Predict the Coming")])], ["p0"])
+    cite = Cite(
+        [
+            head,
+            para("this structure was to lodge many men, serving them", "p1"),
+            para("as a home; within they would eat.", "p2"),
+        ]
+    )
+    sec = Section(content=[para("Before.", "p00"), cite])
+    book = Book(title="t", lang="en", sections=[sec])
+    proofread(book, Counter(), None)
+    assert [_inline_text(p.inlines) for p in cite.paras] == [
+        "The Aztec Predict the Coming",
+        "this structure was to lodge many men, serving them as a home; within they would eat.",
+    ]

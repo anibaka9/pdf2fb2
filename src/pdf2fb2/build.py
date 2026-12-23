@@ -138,6 +138,9 @@ def build(
     pdf = pymupdf.open(pdf_path)
     by_page = doc.page_lines()
     ctx = Ctx(doc, pdf, doc.stats.get("body_size") or 10.0, *_vocab(doc), by_page=by_page)
+    for lid in _page_marks(doc, by_page, ctx.body_size):
+        ctx.dropped[lid] = PAGE_MARK
+    ctx.stats["page_marks"] = sum(r == PAGE_MARK for r in ctx.dropped.values())
     headings = _headings(doc, by_page, ctx, revise)
 
     items: list[Item] = []
@@ -238,6 +241,49 @@ def build(
     return Built(
         book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses, ctx.structure, block_res, cell
     )
+
+
+# --- метки страниц оригинала ------------------------------------------------------------
+
+PAGE_MARK = "метка страницы оригинала"
+_PAGE_MARK_RE = re.compile(r"^\s*\[\s*([0-9]{1,4}|[ivxlcdm]{1,6})\s*\]\s*$", re.I)
+
+
+def _page_marks(doc: Doc, by_page: dict[int, list[Line]], body: float) -> list[str]:
+    """Номера страниц печатного оригинала на полях («[241]» у книг Gutenberg из HTML):
+    отдельная строка мельче основного кегля, левее или правее полосы набора. В потоке они
+    рвут абзац посреди предложения, поэтому выбрасываются с причиной до сборки абзацев.
+    Чтобы не задеть метки списка литературы или ячейки таблиц («[0101]»), нужна серия: не
+    меньше 5 на книгу, не больше 3 на страницу, числа в основном растут."""
+    cands: list[Line] = []
+    for lines in by_page.values():
+        main = [
+            ln
+            for ln in lines
+            if ln.role == BODY and abs(ln.size - body) < 0.6 and len(ln.text.strip()) > 20
+        ]
+        if len(main) < 3:
+            continue
+        left = Counter(round(ln.bbox[0]) for ln in main).most_common(1)[0][0]
+        rights = sorted(ln.bbox[2] for ln in main)
+        right = rights[int(0.9 * (len(rights) - 1))]
+        for ln in lines:
+            if ln.role != BODY or not _PAGE_MARK_RE.match(ln.text) or ln.size > body - 0.5:
+                continue
+            if ln.bbox[2] <= left + 1 or ln.bbox[0] >= right - 1:
+                cands.append(ln)
+    per = Counter(ln.page for ln in cands)
+    if len(cands) < 5 or max(per.values()) > 3:
+        return []
+    nums = [
+        int(m.group(1))
+        for ln in cands
+        if (m := _PAGE_MARK_RE.match(ln.text)) and m.group(1).isdigit()
+    ]
+    ups = sum(b > a for a, b in zip(nums, nums[1:], strict=False))
+    if len(nums) > 1 and ups < 0.8 * (len(nums) - 1):
+        return []
+    return [ln.id for ln in cands]
 
 
 # --- словарь документа ------------------------------------------------------------------
@@ -611,15 +657,62 @@ def _footnotes(lines: list[Line], ctx: Ctx) -> list[Line]:
     zone.reverse()
     if not zone or len(zone) == len(by_y):
         return []  # вся страница мелким кеглем — список литературы, а не сноски
+    zone = _labels_first(zone)
     if not _starts_note(zone[0]):
         return []
     return zone
+
+
+def _label_line(ln: Line) -> str | None:
+    """Метка сноски отдельной строкой: «2» левее текста сноски (Успенский: x=42 против 58)."""
+    t = ln.text.strip()
+    m = _NOTE_LABEL.match(t)
+    return m.group(1) if m and ln.bbox[2] - ln.bbox[0] < 3 * max(ln.size, 6.0) else None
+
+
+def _label_partner(lab: Line, zone: list[Line]) -> Line | None:
+    """Строка справа от метки на той же высоте — первая строка текста сноски."""
+    h = max(lab.bbox[3] - lab.bbox[1], 4.0)
+    cands = [
+        x
+        for x in zone
+        if x is not lab
+        and x.bbox[0] > lab.bbox[2] - 0.5
+        and x.bbox[0] - lab.bbox[2] < 4 * max(x.size, 6.0)
+        and abs(x.bbox[1] - lab.bbox[1]) < 1.5 * h
+        and not _label_line(x)
+    ]
+    return min(cands, key=lambda x: abs(x.bbox[1] - lab.bbox[1])) if cands else None
+
+
+def _labels_first(zone: list[Line]) -> list[Line]:
+    """Метка отдельной строкой встаёт прямо перед строкой справа от неё (по высоте метка
+    бывает и чуть ниже начала текста)."""
+    pairs = {}
+    for ln in zone:
+        if _label_line(ln):
+            partner = _label_partner(ln, zone)
+            if partner is not None:
+                pairs[partner.id] = ln
+    if not pairs:
+        return zone
+    labels = {lab.id for lab in pairs.values()}
+    out: list[Line] = []
+    for ln in zone:
+        if ln.id in labels:
+            continue
+        if ln.id in pairs:
+            out.append(pairs[ln.id])
+        out.append(ln)
+    return out
 
 
 def _starts_note(ln: Line) -> str | None:
     first = next((s for s in ln.spans if s.text.strip()), None)
     if first is None:
         return None
+    if _label_line(ln):
+        return ln.text.strip()  # метка отдельной строкой; её пара идёт следом (_labels_first)
     if (first.flags & 1 or first.size < 0.8 * ln.size) and _NOTE_LABEL.match(first.text):
         return first.text.strip()
     m = _NOTE_START.match(ln.text)
@@ -647,6 +740,9 @@ def _attach_notes(pno: int, zone: list[Line], ctx: Ctx) -> tuple[dict[str, str],
     groups: list[tuple[str, list[Line]]] = []
     for ln in zone:
         label = _starts_note(ln)
+        after_label = bool(groups) and len(groups[-1][1]) == 1 and _label_line(groups[-1][1][0])
+        if after_label:
+            label = None  # строка справа от метки — текст сноски, даже если начат числом
         if label is not None and label in body_marks and all(g[0] != label for g in groups):
             groups.append((label, [ln]))
         elif groups:
@@ -1324,12 +1420,15 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
     if classify is not None and groups:
         res = classify(groups, ctx.pdf) or res
         res.groups = len(groups)
-    blocks = {b.start: (b, g) for g in groups if g.role for b in g.blocks}
+    # группа на полях без роли (без модели) или с ролью «обычный текст» тоже разбирается:
+    # помета на полях посреди абзаца выносится из него (Berkeley: «G.», «M. N.»)
+    blocks = {b.start: (b, g) for g in groups if g.role or _on_margin(g) for b in g.blocks}
     out: list[Item] = []
     skip: set[int] = set()
     n_margin = 0
     made: set[int] = set()  # id() элементов, созданных здесь (их и проверяем)
     last_cite = ""  # роль врезки, которой кончается `out` (продолжение — в ту же цитату)
+    not_verse: list[int] = []  # страницы блоков «стихов», не похожих на стихи
     for i, it in enumerate(items):
         if out and out[-1].kind != "block":
             last_cite = ""
@@ -1341,6 +1440,26 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
         b, g = blocks[i]
         role = g.role
         prev = out[-1] if out and out[-1].kind == "para" else None
+        nxt = items[b.end] if b.end < len(items) and items[b.end].kind == "para" else None
+        if _on_margin(g) and role in ("обычный текст", "заголовок", ""):
+            # помета на полях, вклинившаяся в абзац: абзац склеить, помету — после него
+            skip.update(range(b.start, b.end))
+            if (
+                prev is not None
+                and nxt is not None
+                and b.end not in blocks
+                and (B.broken(prev.inlines) or B.continues(nxt.inlines))
+            ):
+                _join_items(prev, nxt, ctx)
+                skip.add(b.end)
+                res.joined += 1
+                res.applied["помета на полях вынесена из абзаца"] += 1
+            out.extend(items[b.start : b.end])
+            continue
+        if not role:
+            out.extend(items[b.start : b.end])
+            skip.update(range(b.start, b.end))
+            continue
         # одна строка после абзаца, оборванного посреди предложения, — вставка в строку
         # (капитель, другой шрифт), а не блок: её склеит вычитка
         inline = len(b.lines) == 1 and prev is not None and B.broken(prev.inlines)
@@ -1351,7 +1470,6 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
         skip.update(range(b.start, b.end))
         src = items[b.start : b.end]
         paras_ = [Para(_sanitize_inlines(x.inlines), list(x.sources)) for x in src]
-        nxt = items[b.end] if b.end < len(items) and items[b.end].kind == "para" else None
         mid = (
             prev is not None
             and nxt is not None
@@ -1376,6 +1494,13 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
             short = len(paras_) >= 2 and len(_plain(paras_[-1].inlines)) <= 60
             author = [paras_.pop()] if short else []
             item = Item("epigraph", block=Epigraph(paras_, author))
+        elif role == "стихи" and not B.verse_like(b.lines):
+            # обрывок фразы, запись указателя, строка оглавления — не стихи
+            res.applied[role] -= 1
+            not_verse.append(b.page + 1)
+            out.extend(src)
+            item = None
+            continue
         elif role == "стихи":
             verses = [
                 Para(_sanitize_inlines(_merge(inl)), [sid])
@@ -1422,9 +1547,19 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
             continue
         if item is not None:
             out.append(item)
+    if not_verse:
+        pages = ", ".join(map(str, not_verse[:8])) + (" …" if len(not_verse) > 8 else "")
+        res.rejected.append(
+            f"«стихи» не похожи на стихи (одна строка, ровный правый край, записи указателя)"
+            f" — {len(not_verse)} блоков оставлены текстом, стр. {pages}"
+        )
     res.applied = +res.applied  # без нулей (стихи, ставшие эпиграфом)
     _block_checks(out, made, groups, ctx, res)
     return out, res
+
+
+def _on_margin(g) -> bool:
+    return bool(g.sig) and g.sig[-1] == "на полях"
 
 
 def _join_items(a: Item, b: Item, ctx: Ctx) -> None:

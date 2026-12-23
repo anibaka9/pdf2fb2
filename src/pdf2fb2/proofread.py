@@ -16,7 +16,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from pdf2fb2.book import Book, Image, Inline, Para, Section, Styled, Text
+from pdf2fb2.book import Book, Cite, Image, Inline, Para, Section, Styled, Text
 from pdf2fb2.checks import _inline_text
 from pdf2fb2.extract import Tick
 from pdf2fb2.llm import BudgetExceeded, Client, LLMError
@@ -44,20 +44,29 @@ def _broken(p: Para) -> bool:
     return bool(t) and (t[-1].isalpha() or t[-1] in ",-–(") and not p.subtitle and not _is_code(p)
 
 
+def _is_header(p: Para) -> bool:
+    """Шапка врезки — абзац жирным целиком («The Aztec Predict the Coming of the Spanish»)."""
+    return (
+        len(p.inlines) == 1 and isinstance(p.inlines[0], Styled) and p.inlines[0].style == "strong"
+    )
+
+
 def _pairs(book: Book) -> list[tuple[list, int]]:
     """(список содержимого секции, индекс абзаца A), где A оборван, а следующий B — абзац."""
     out: list[tuple[list, int]] = []
 
-    def walk(s: Section) -> None:
-        c = s.content
+    def walk(s: Section | Cite) -> None:
+        c = s.content if isinstance(s, Section) else s.paras
         for i, b in enumerate(c):
-            if isinstance(b, Section):
+            if isinstance(b, Section | Cite):
+                # врезка (этап 17): её строки рвёт «короткая строка» так же, как в потоке
                 walk(b)
             elif (
                 isinstance(b, Para)
                 and i + 1 < len(c)
                 and isinstance(c[i + 1], Para)
                 and _broken(b)
+                and not (isinstance(s, Cite) and i == 0 and _is_header(b))
                 and not c[i + 1].subtitle
                 and not _is_code(c[i + 1])
             ):
@@ -165,6 +174,9 @@ def _replace_word(book: Book, old: str, new: str) -> int:
                 walk(b)
             elif isinstance(b, Para):
                 inl(b.inlines)
+            elif isinstance(b, Cite):
+                for p in b.paras + b.author:
+                    inl(p.inlines)
 
     for s in book.sections:
         walk(s)

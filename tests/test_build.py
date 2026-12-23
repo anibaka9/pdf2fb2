@@ -115,3 +115,79 @@ def test_footnote_marker_in_heading_is_linked(tmp_path):
     (sec,) = built.book.sections
     refs = [x for p in sec.title for x in p.inlines if isinstance(x, NoteRef)]
     assert len(refs) == 1 and built.book.notes, (sec.title, built.book.notes)
+
+
+def test_footnote_label_on_its_own_line(tmp_path):
+    """Метка сноски набрана отдельной строкой левее текста сноски (Успенский: «2» на x=42,
+    текст на x=58): метка и строка справа — одна сноска, а не абзацы посреди книги."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    pg = doc.new_page(width=420, height=600)
+    pg.insert_text((40, 60), "Chapter One", fontsize=16, fontname="tibo")
+    y = line(pg, 100, [("The first paragraph mentions a newspaper", 10, 0), ("1", 6, 4)], x=52)
+    y = line(pg, y, [("and then a mutiny", 10, 0), ("2", 6, 4), (" which ended badly", 10, 0)])
+    line(pg, y, [("for everyone involved.", 10, 0)], justify=False)
+    for i, (lab, txt) in enumerate([("1", "Izvestia of the Odessa committee."), ("2", "12 May.")]):
+        yy = 520 + i * 22
+        pg.insert_text((40, yy - 2), lab, fontsize=6, fontname="tiro")
+        pg.insert_text((56, yy), txt, fontsize=8, fontname="tiro")
+    doc.set_toc([[1, "Chapter One", 1]])
+    pdf = tmp_path / "n.pdf"
+    doc.save(pdf)
+    ir = extract(pdf)
+    built = build(ir, pdf)
+    notes = {n.label: checks._inline_text(n.content[0].inlines).strip() for n in built.book.notes}
+    assert notes == {"1": "Izvestia of the Odessa committee.", "2": "12 May."}, notes
+    report = checks.run(ir, built.book, extra_dropped=built.dropped)
+    assert status_of(report, "сноски") == checks.OK, report.markdown()
+
+
+def status_of(report, name):
+    return next(c for c in report.checks if c.name == name).status
+
+
+def test_page_marks_on_margin_do_not_break_paragraphs(tmp_path):
+    """Номер страницы оригинала на полях («[241]», книги Gutenberg из HTML) стоит между
+    строк абзаца мелким кеглем: выбрасывается с причиной, абзац склеивается."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    for i in range(6):
+        pg = doc.new_page(width=420, height=600)
+        y = line(pg, 80, [(f"Paragraph {i} begins with a red line and goes", 10, 0)], x=52)
+        y = line(pg, y, [("on and on through the page with the young ladies of", 10, 0)])
+        pg.insert_text((12, y - 12), f"[{i + 10}]", fontsize=7, fontname="tiro")
+        line(pg, y, [("prepossessing appearance and good manners.", 10, 0)], justify=False)
+    pdf = tmp_path / "m.pdf"
+    doc.save(pdf)
+    ir = extract(pdf)
+    built = build(ir, pdf)
+    texts = [t for s in built.book.sections for t in paras(s)]
+    assert len(texts) == 6, texts
+    assert all("ladies of prepossessing" in t for t in texts), texts
+    assert list(built.dropped.values()).count("метка страницы оригинала") == 6
+    report = checks.run(ir, built.book, extra_dropped=built.dropped)
+    assert status_of(report, "происхождение") == checks.OK, report.markdown()
+
+
+def test_margin_mark_moved_out_of_paragraph(tmp_path):
+    """Помета на полях («M. N.» у Berkeley) мелким кеглем между строк абзаца: абзац
+    склеивается, помета встаёт после него — и без модели (роль группы не названа)."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    for i in range(5):
+        pg = doc.new_page(width=420, height=600)
+        y = line(pg, 80, [(f"Reasoning {i} there may be about things or ideas", 10, 0)], x=52)
+        y = line(pg, y, [("or about actions and about many other things too;", 10, 0)])
+        pg.insert_text((404, y - 12), "M. N.", fontsize=6, fontname="tiro")
+        line(pg, y, [("but demonstration can be only verbal.", 10, 0)], justify=False)
+    pdf = tmp_path / "g.pdf"
+    doc.save(pdf)
+    ir = extract(pdf)
+    built = build(ir, pdf)
+    texts = [t.strip() for s in built.book.sections for t in paras(s)]
+    assert texts[:2] == [texts[0], "M. N."], texts
+    assert "things too; but demonstration" in texts[0], texts
+    assert built.blocks.applied["помета на полях вынесена из абзаца"] == 5

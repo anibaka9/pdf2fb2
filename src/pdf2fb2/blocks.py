@@ -120,6 +120,8 @@ class Group:
     role: str = ""  # что решила модель
     why: str = ""
     head: str = ""  # частая шапка блоков группы
+    plain: bool = False  # основной шрифт и кегль, без заливки: отличается только отступом
+    ruled: int = 0  # блоков с линейками сверху или снизу
 
     @property
     def lines(self) -> int:
@@ -420,13 +422,16 @@ def find_groups(
             continue
         g = Group("", eval(key), bs)  # noqa: S307 — ключ — repr нашего же кортежа
         g.features = describe(g.sig, body_fam, body)
+        if g.sig[0] != "скан":
+            fam, size, fill, _ = g.sig
+            g.plain = not fill and (fam == body_fam or not body_fam) and abs(size - body) < 0.4
         heads = Counter(b.header for b in bs if b.header)
         if heads:
             h, n = heads.most_common(1)[0]
             if n >= max(3, 0.25 * len(bs)) or (n >= 2 and n >= 0.4 * len(bs)):
                 g.features.append(f"шапка «{h}» у {n} из {len(bs)}")
                 g.head = h
-        ruled = sum(b.ruled for b in bs)
+        ruled = g.ruled = sum(b.ruled for b in bs)
         if ruled >= max(1, 0.5 * len(bs)):
             g.features.append(f"линейки сверху или снизу у {ruled} из {len(bs)}")
         under = sum(b.under for b in bs)
@@ -583,6 +588,14 @@ def roles_from(data: dict, groups: list[Group], res: Result) -> None:
             why = f"у группы шапка подписи «{g.head}»"
         elif role in ("заметка на полях", "рубрика на полях") and g.sig[-1] != "на полях":
             why = "группа не на полях"
+        elif (
+            role in ("врезка", "письмо")
+            and g.plain
+            and not g.head
+            and g.ruled < 0.5 * len(g.blocks)
+        ):
+            # «Случай 3. Пусть m = 4.», «(а) n = 3, 4.» — строки с отступом, а не врезка
+            why = "основной шрифт, только отступ: нет рамки, заливки, линеек или шапки"
         elif role == "эпиграф" and sum(b.under for b in g.blocks) < 0.5 * len(g.blocks):
             n = sum(b.under for b in g.blocks)
             why = f"под заголовком только {n} из {len(g.blocks)} блоков"
@@ -607,6 +620,24 @@ def last_text(inlines: list[Inline]) -> str:
     from pdf2fb2.book import plain
 
     return plain(inlines).rstrip()
+
+
+_INDEX_LINE = re.compile(r"(\.\s*){3,}|\d+[.,:]\d+[,;]?\s*$|\s\d{1,4}[,;]?\s*$")
+
+
+def verse_like(lines: list[Line]) -> bool:
+    """Блок похож на стихи: не меньше двух строк, правый край рваный (у прозы строки, кроме
+    последней, доходят до края), и это не записи указателя или оглавления («Зеллиг Заббетаи
+    3.65,», «Глава 2 . . . 41»)."""
+    if len(lines) < 2:
+        return False
+    index = sum(bool(_INDEX_LINE.search(ln.text.rstrip())) for ln in lines)
+    if index * 3 >= len(lines):
+        return False
+    right = max(ln.bbox[2] for ln in lines)
+    em = max(statistics.median(ln.size for ln in lines), 6.0)
+    full = sum(right - ln.bbox[2] < 1.0 * em for ln in lines[:-1])
+    return full <= 0.5 * (len(lines) - 1)
 
 
 def broken(inlines: list[Inline]) -> bool:

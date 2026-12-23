@@ -215,6 +215,9 @@ class Piece:
     kind: str  # title, para, note, image, table, cite, poem, empty
     text: str
     sources: list[str]
+    mark_end: bool = False  # кончается надстрочной цифрой после буквы: «…второй²»
+    sup_marks: int = 0  # надстрочных цифр после слова, не ставших ссылкой на сноску
+    last: bool = False  # последний абзац блока (строка стихов, кончающая стихотворение)
 
 
 def _inline_text(inlines: list[Inline]) -> str:
@@ -233,9 +236,43 @@ def _inline_text(inlines: list[Inline]) -> str:
     return "".join(out)
 
 
+_MARK = re.compile(r"\d{1,3}")
+
+
+def _sup_marks(inlines: list[Inline]) -> tuple[int, bool]:
+    """Надстрочные цифры сразу после слова («Успенского¹», ««Коммуниста»¹»), которые не
+    стали ссылкой на сноску: (сколько, кончается ли ими абзац). Одна буква перед цифрой —
+    степень («x²»), не метка."""
+    flat: list[tuple[str, bool]] = []
+
+    def walk(xs: list[Inline], sup: bool) -> None:
+        for x in xs:
+            match x:
+                case NoteRef():
+                    flat.append(("\x00", False))  # ссылка разрывает «слово + метка»
+                case Styled(style=st, children=c):
+                    walk(c, sup or st == "sup")
+                case Link(children=c):
+                    walk(c, sup)
+                case _:
+                    flat.append((plain([x]), sup))
+
+    walk(inlines, False)
+    n, end, before = 0, False, ""
+    for i, (t, sup) in enumerate(flat):
+        if sup and _MARK.fullmatch(t.strip()):
+            if re.search(r"[^\W\d_]{2}[»”\")]?$", before):
+                n += 1
+                rest = "".join(x for x, _ in flat[i + 1 :]).strip()
+                end = not rest
+        before = (before + t)[-8:]
+    return n, end
+
+
 def _paras(kind: str, paras: list[Para]) -> Iterator[Piece]:
-    for p in paras:
-        yield Piece(kind, _inline_text(p.inlines), list(p.sources))
+    for i, p in enumerate(paras):
+        n, end = _sup_marks(p.inlines)
+        yield Piece(kind, _inline_text(p.inlines), list(p.sources), end, n, i == len(paras) - 1)
 
 
 def _blocks(kind: str, blocks) -> Iterator[Piece]:
@@ -250,7 +287,8 @@ def _blocks(kind: str, blocks) -> Iterator[Piece]:
                     and (b.inlines[0].style == "code")
                 )
                 k = "subtitle" if b.subtitle else ("code" if code and kind == "para" else kind)
-                yield Piece(k, _inline_text(b.inlines), b.sources)
+                n, end = _sup_marks(b.inlines)
+                yield Piece(k, _inline_text(b.inlines), b.sources, end, n)
             case EmptyLine():
                 yield Piece("empty", "", b.sources)
             case Image():
@@ -597,15 +635,31 @@ def check_notes(book: Book) -> Check:
     details += [f"сноска без ссылки: {i}" for i in orphan]
     details += [f"повтор id сноски: {i}" for i in dup_ids]
     details += [f"пустая сноска: {i}" for i in empty]
-    status = FAIL if dangling or dup_ids or empty else (WARN if orphan else OK)
+    # надстрочные цифры после слова, не ставшие ссылкой: сноски внизу страницы, вероятно,
+    # не распознаны (их текст остался в потоке) — сверять пары тогда не с чем
+    marked = [p for p in pieces(book) if p.sup_marks and p.kind in ("para", "cite", "subtitle")]
+    marks = sum(p.sup_marks for p in marked)
+    unlinked = marks >= SUP_MIN and (not ids or marks > SUP_SHARE * len(refs))
+    status = FAIL if dangling or dup_ids or empty else (WARN if orphan or unlinked else OK)
+    short = f"сносок {len(ids)}, ссылок {len(refs)}"
+    if marks:
+        short += f"; надстрочных цифр без ссылки {marks}"
+    if unlinked:
+        short += " — сноски, вероятно, не распознаны"
+        details = [f"{_page_of(p)}«…{p.text.strip()[:60]}»" for p in marked[:5]] + details
     numbers = {
         "notes": len(ids),
         "refs": len(refs),
         "dangling": len(dangling),
         "orphan": len(orphan),
         "empty": len(empty),
+        "sup_marks": marks,
     }
-    return Check("сноски", status, f"сносок {len(ids)}, ссылок {len(refs)}", details, numbers)
+    return Check("сноски", status, short, details, numbers)
+
+
+SUP_MIN = 5  # меньше — степени и случайности
+SUP_SHARE = 0.3  # меток без ссылки больше этой доли от ссылок — часть сносок потеряна
 
 
 def check_headers(doc: Doc, book: Book) -> Check:
@@ -630,35 +684,80 @@ BROKEN_WARN = 0.15  # доля абзацев, оборванных посред
 HYPHEN_WARN = 0.01  # доля абзацев, кончающихся неубранным переносом
 
 
+_PAGE_MARK = re.compile(r"\[\s*[0-9ivxlcdm]{1,5}\s*\]$", re.I)  # «…young ladies of [241]»
+
+
+def _broken(p: Piece) -> bool:
+    """Абзац оборван посреди предложения: кончается буквой, запятой, дефисом или скобкой,
+    меткой страницы оригинала «[241]» (метка на полях вклинилась в поток) или надстрочной
+    цифрой после слова (нераспознанная ссылка на сноску внизу страницы)."""
+    t = p.text.strip()
+    return bool(t) and (
+        t[-1].isalpha() or t[-1] in ",-(" or p.mark_end or bool(_PAGE_MARK.search(t))
+    )
+
+
 def check_shape(book: Book) -> Check:
     """Форма абзацев: полнота ничего не говорит о том, что абзацы собраны. Если строки не
     склеились (две колонки, странная вёрстка), абзацы кончаются посреди предложения или
-    переносом «ре-». Код, списки, подписи и короткие строки (< 40 знаков) не считаются."""
+    переносом «ре-». Код, списки, подписи и короткие строки (< 40 знаков) не считаются.
+    Абзацы врезок (`cite`) и концы стихов считаются отдельно: внутри врезки строки рвутся
+    так же, а в общей доле их не видно."""
     ps = list(pieces(book))
-    paras = [
-        p.text.strip()
+
+    def counted(i: int, p: Piece) -> bool:
+        return (
+            len(p.text.strip()) >= 40
+            and not p.text.lstrip().startswith("•")
+            # перед выключной формулой предложение и должно обрываться: «…получаем»
+            and not (i + 1 < len(ps) and ps[i + 1].kind == "formula")
+        )
+
+    paras = [p for i, p in enumerate(ps) if p.kind == "para" and counted(i, p)]
+    # строки стихов кончаются как угодно, оборвано только стихотворение целиком
+    inner = [
+        p
         for i, p in enumerate(ps)
-        if p.kind == "para"
-        and len(p.text.strip()) >= 40
-        and not p.text.lstrip().startswith("•")
-        # перед выключной формулой предложение и должно обрываться: «…получаем»
-        and not (i + 1 < len(ps) and ps[i + 1].kind == "formula")
+        if (p.kind == "cite" and counted(i, p)) or (p.kind == "poem" and p.last and p.text)
     ]
+    ib = [p for p in inner if _broken(p)]
+    ri = len(ib) / len(inner) if inner else 0.0
+    numbers: dict = {"paras": len(paras), "inner": len(inner), "broken_inner": round(ri, 4)}
     if len(paras) < 20:
         short = f"абзацев для оценки мало ({len(paras)})"
-        return Check("форма абзацев", OK, short, [], {"paras": len(paras)})
-    broken = [t for t in paras if t[-1].isalpha() or t[-1] in ",-("]
-    hyph = [t for t in paras if re.search(r"[^\W\d_][-\u2010]$", t)]
+        return Check("форма абзацев", OK, short, [], numbers)
+    broken = [p for p in paras if _broken(p)]
+    hyph = [p for p in paras if re.search(r"[^\W\d_][-\u2010]$", p.text.strip())]
     rb, rh = len(broken) / len(paras), len(hyph) / len(paras)
-    status = WARN if rb > BROKEN_WARN or rh > HYPHEN_WARN else OK
-    return Check(
-        "форма абзацев",
-        status,
+    inner_bad = len(inner) >= 10 and ri > BROKEN_WARN
+    status = WARN if rb > BROKEN_WARN or rh > HYPHEN_WARN or inner_bad else OK
+    short = (
         f"оборваны посреди предложения {rb:.0%}, кончаются переносом {rh:.1%}"
-        f" (из {len(paras)} абзацев)",
-        [f"…{t[-70:]}" for t in (hyph + broken)[:10]] if status != OK else [],
-        {"paras": len(paras), "broken": round(rb, 4), "hyphen": round(rh, 4)},
+        f" (из {len(paras)} абзацев)"
     )
+    marks = sum(bool(_PAGE_MARK.search(p.text.strip())) for p in broken)
+    sups = sum(p.mark_end for p in broken)
+    if marks or sups:
+        why = []
+        if marks:
+            why.append(f"на метке страницы «[N]» — {marks}")
+        if sups:
+            why.append(f"на надстрочной цифре — {sups}")
+        short += "; из оборванных " + ", ".join(why)
+    if inner:
+        short += f"; во врезках и стихах оборваны {len(ib)} из {len(inner)}"
+    details = []
+    if status != OK:
+        bad = hyph + broken + (ib if inner_bad else [])
+        details = [f"{_page_of(p)}…{p.text.strip()[-70:]}" for p in bad[:12]]
+    numbers.update(broken=round(rb, 4), hyphen=round(rh, 4), broken_marks=marks, broken_sup=sups)
+    return Check("форма абзацев", status, short, details, numbers)
+
+
+def _page_of(p: Piece) -> str:
+    """«стр. 12: » по последней строке абзаца (id вида p0011l005)."""
+    m = re.match(r"p(\d+)l", p.sources[-1]) if p.sources else None
+    return f"стр. {int(m.group(1)) + 1}: " if m else ""
 
 
 def check_text_layer(doc: Doc) -> Check | None:

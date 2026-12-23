@@ -188,3 +188,42 @@ def test_ask_sends_catalog_with_images(tmp_path):
     assert sent["stage"] == blocks.STAGE and "g1" in sent["prompt"]
     assert sent["images"], "образцы групп — с картинками страниц"
     assert built.blocks.called and built.blocks.cost == 0.002
+
+
+def _ln(i: int, text: str, x1: float, x0: float = 60.0):
+    from pdf2fb2.extract import Line, Span
+
+    return Line(
+        f"p0000l{i:03d}",
+        0,
+        0,
+        (x0, 100 + 13 * i, x1, 110 + 13 * i),
+        [Span(text, "f", 10, 0, x0, x1, 9)],
+    )
+
+
+def test_verse_like():
+    """Стихи — рваный правый край; проза с отступом, одиночная строка и записи указателя —
+    не стихи (holdout4: Успенский «Зеллиг Заббетаи 3.65,», обрывки фраз у Dent)."""
+    verse = [_ln(0, "Gaudeamus igitur", 160), _ln(1, "Juvenes dum sumus", 175), _ln(2, "Post", 90)]
+    prose = [_ln(i, "justified prose line of an indented block", 360) for i in range(3)]
+    prose.append(_ln(3, "ends here.", 120))
+    index = [_ln(0, "Зеллиг Заббетаи 3.65,", 150), _ln(1, "Зелинский Ф. Ф. 2.14", 140)]
+    assert blocks.verse_like(verse)
+    assert not blocks.verse_like(prose)
+    assert not blocks.verse_like(verse[:1])
+    assert not blocks.verse_like(index)
+
+
+def test_plain_indent_group_is_not_aside():
+    """Группа «основной шрифт, только отступ» без рамки, линеек и шапки — не врезка
+    («Случай 3. Пусть m = 4.» у «Мат. просвещения»); с шапкой — врезка."""
+    g = blocks.Group("g1", ("charter", 11.5, "", "отступ 20"), [])
+    g.blocks = [blocks.Block("g1", i, i + 1, [], ["x"]) for i in range(4)]
+    g.plain = True
+    h = blocks.Group("g2", ("charter", 11.5, "", "отступ 20"), list(g.blocks), plain=True)
+    h.head = "пример #"
+    res = blocks.Result()
+    data = {"groups": [{"group": "g1", "role": "врезка"}, {"group": "g2", "role": "врезка"}]}
+    blocks.roles_from(data, [g, h], res)
+    assert g.role == "обычный текст" and h.role == "врезка", res.rejected

@@ -1441,6 +1441,15 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
     made: set[int] = set()  # id() элементов, созданных здесь (их и проверяем)
     last_cite = ""  # роль врезки, которой кончается `out` (продолжение — в ту же цитату)
     not_verse: list[int] = []  # страницы блоков «стихов», не похожих на стихи
+
+    def _plain_after(j: int) -> bool:
+        """После блока — основной текст: не блок или группа основного шрифта с ролью «обычный
+        текст» (Golden Bough: абзац с отступом); мелкий «обычный текст» — хвост той же пометы."""
+        if j not in blocks:
+            return True
+        g2 = blocks[j][1]
+        return g2.role == "обычный текст" and g2.plain and not _on_margin(g2)
+
     for i, it in enumerate(items):
         if out and out[-1].kind != "block":
             last_cite = ""
@@ -1474,8 +1483,11 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
             skip.update(range(b.start, b.end))
             continue
         # одна строка после абзаца, оборванного посреди предложения, — вставка в строку
-        # (капитель, другой шрифт), а не блок: её склеит вычитка
-        inline = len(b.lines) == 1 and prev is not None and B.broken(prev.inlines)
+        # (капитель, другой шрифт), а не блок: её склеит вычитка; на полях вставок в строку нет
+        # (рубрика Golden Bough в одну строку разрезала абзац)
+        inline = (
+            len(b.lines) == 1 and prev is not None and B.broken(prev.inlines) and not _on_margin(g)
+        )
         if role in ("обычный текст", "заголовок") or B.is_caption(b.header) or inline:
             out.extend(items[b.start : b.end])
             skip.update(range(b.start, b.end))
@@ -1486,7 +1498,7 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
         mid = (
             prev is not None
             and nxt is not None
-            and b.end not in blocks
+            and _plain_after(b.end)
             and B.broken(prev.inlines)
             and B.continues(nxt.inlines)
         )

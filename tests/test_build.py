@@ -228,3 +228,36 @@ def test_subscript_is_sub_not_sup(tmp_path):
         if isinstance(x, Styled)
     ]
     assert styled == [("sub", "2"), ("sup", "1")], styled
+
+
+def test_one_line_margin_rubric_does_not_cut_paragraph(tmp_path):
+    """Рубрика на полях в одну строку (Golden Bough: «The game of Troy.») против второй строки
+    абзаца: абзац склеивается, рубрика — subtitle перед ним, а не «вставка в строку»."""
+    from conftest import line
+
+    from pdf2fb2 import blocks as B
+
+    def classify(groups, pdf):
+        res = B.Result(called=True)
+        for g in groups:
+            if g.sig and g.sig[-1] == "на полях":
+                g.role = res.roles[g.key] = "рубрика на полях"
+        return res
+
+    doc = pymupdf.open()
+    for i in range(5):
+        pg = doc.new_page(width=420, height=600)
+        y = line(pg, 80, [(f"Among the Romans {i} that dance appears to be", 10, 0)], x=52)
+        y = line(pg, y, [("known and its name was that and nothing other", 10, 0)])
+        pg.insert_text((404, y - 12), "Game.", fontsize=6, fontname="tiro")
+        line(pg, y, [("from the earliest times by the name of the game.", 10, 0)], justify=False)
+    pdf = tmp_path / "r.pdf"
+    doc.save(pdf)
+    ir = extract(pdf)
+    built = build(ir, pdf, classify=classify)
+    texts = [t.strip() for s in built.book.sections for t in paras(s)]
+    joined = [t for t in texts if "nothing other from the earliest" in t]
+    assert len(joined) == 5, texts
+    assert texts.count("Game.") == 5, texts
+    k = texts.index("Game.")
+    assert "nothing other from the earliest" in texts[k + 1], texts  # рубрика — перед абзацем

@@ -231,3 +231,20 @@ def test_plain_indent_group_is_not_aside():
     data = {"groups": [{"group": "g1", "role": "врезка"}, {"group": "g2", "role": "врезка"}]}
     blocks.roles_from(data, [g, h], res)
     assert g.role == "обычный текст" and h.role == "врезка", res.rejected
+
+
+def test_many_margin_notes_are_rubrics():
+    """«Заметка на полях» — редкое примечание; группа из сотен блоков на полях — рубрики
+    (Golden Bough, Dent): роль от модели меняется от прогона к прогону, код держит одну."""
+    sig = ("times", 8.0, "", "на полях")
+    many = blocks.Group("g1", sig, [blocks.Block("g1", i, i + 1, [], ["x"]) for i in range(25)])
+    few = blocks.Group("g2", sig, [blocks.Block("g2", i, i + 1, [], ["x"]) for i in range(3)])
+    res = blocks.Result()
+    data = {
+        "groups": [
+            {"group": "g1", "role": "заметка на полях"},
+            {"group": "g2", "role": "заметка на полях"},
+        ]
+    }
+    blocks.roles_from(data, [many, few], res)
+    assert many.role == "рубрика на полях" and few.role == "заметка на полях", res.rejected

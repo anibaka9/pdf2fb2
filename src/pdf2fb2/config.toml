@@ -24,6 +24,14 @@ max_tokens = 8000
 reasoning_effort = "none"
 json = true
 
+[stages.review]  # рецензент: один вызов на книгу — скелет, выборка страниц текстом и картинкой
+# «рассуждения» low: на образцах находит заметно больше настоящих бед, чем none (decisions.md)
+model = "qwen3.8-flash"
+max_tokens = 16000
+reasoning_effort = "low"
+json = true
+timeout = 300
+
 [stages.vision]  # страница картинкой: формулы, таблицы, сомнительные места
 model = "qwen3.8-flash"
 max_tokens = 8000

@@ -161,6 +161,22 @@ def quick_info(pdf: Path, work_root: Path, llm: bool = True) -> tuple[str, str]:
     return title, ", ".join(n for n in names if n)
 
 
+def _review(job: Job, doc: Doc, book, report: checks.Report, pdf: Path, client, structure, stage):
+    """Этап 18: замечания модели-рецензента. Без моделей — пропуск; книгу не меняет."""
+    from pdf2fb2.llm import BudgetExceeded
+    from pdf2fb2.review import review
+
+    if client is None:
+        return checks.Check("рецензент", checks.OK, "пропущен: без моделей"), []
+    stage("рецензент")
+    try:
+        rv = review(doc, book, report.checks, pdf, client, structure)
+    except BudgetExceeded as e:
+        return checks.Check("рецензент", checks.WARN, f"не выполнен: {e}"), []
+    rv.save(job.path("review", "review.json"))
+    return rv.check(), rv.lines()
+
+
 def convert(
     pdf: Path,
     output: Path,
@@ -227,15 +243,16 @@ def convert(
     output.parent.mkdir(parents=True, exist_ok=True)
     write(book, output)
     rules = ", ".join(f"{k}: {v}" for k, v in sorted(stats.items()))
-    stage = checks.Check("правила сборки", checks.OK, rules)
+    rules_check = checks.Check("правила сборки", checks.OK, rules)
     report = checks.run(
         doc,
         book,
         fb2_path=output,
         extra_dropped=built.dropped,
-        extra_checks=[stage, *extra],
+        extra_checks=[rules_check, *extra],
         structure=built.structure,
     )
+    report.add(*_review(job, doc, book, report, pdf, client, built.structure, stage))
     report.save(job.path("report", "report.json"))
     output.with_suffix(".report.md").write_text(report.markdown(), encoding="utf-8")
     return report

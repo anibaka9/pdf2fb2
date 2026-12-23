@@ -18,6 +18,8 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
+from pdf2fb2.checks import ADVISORY
+
 SAMPLES = Path("~/books/samples").expanduser()
 RUNS = Path("~/books/bench-runs").expanduser()
 
@@ -45,6 +47,8 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "tables": ("таблиц", None),
     "images": ("рисунков", None),
     "formulas": ("формул", None),
+    "review_notes": ("рецензент: замечаний", None),
+    "review_dropped": ("рецензент: отброшено", None),
     # траты падают до нуля, когда ответы уже в кэше, — это не улучшение: только показываем
     "cost": ("траты, $", None),
     "seconds": ("время, с", None),
@@ -137,6 +141,11 @@ def summarize(report: dict) -> dict:
         "images": m.get("blocks_image"),
         "formulas": m.get("blocks_formula"),
         "pages": m.get("pages"),
+        # рецензент — мнение модели: число замечаний показываем, но не оцениваем
+        "review_notes": num("рецензент", "notes"),
+        "review_dropped": num("рецензент", "dropped"),
+        "review_kinds": num("рецензент", "kinds"),
+        "review_cost": num("рецензент", "cost"),
     }
 
 
@@ -283,6 +292,14 @@ def table(result: dict) -> str:
                 else "—"
             ),
         ),
+        (
+            "рецензент",
+            lambda b: (
+                f"{b['review_notes']} (−{b.get('review_dropped') or 0})"
+                if b.get("review_notes") is not None
+                else "—"
+            ),
+        ),
         ("табл.", lambda b: _fmt("tables", b.get("tables"))),
         ("рис.", lambda b: _fmt("images", b.get("images"))),
         ("$", lambda b: _fmt("cost", b.get("cost"))),
@@ -329,6 +346,9 @@ def diff(old: dict, new: dict) -> str:
                 continue
             if a is None or z is None:
                 changes.append(f"· {name}: {MARK.get(a, a)} → {MARK.get(z, z)}")
+                continue
+            if name in ADVISORY:  # мнение модели: показываем, не оцениваем
+                changes.append(f"· {name}: {MARK[a]} → {MARK[z]}")
                 continue
             s = RANK[z] < RANK[a]
             totals[0 if s else 1] += 1

@@ -41,6 +41,18 @@ from pdf2fb2.extract import DROPPED, HEADER, Doc, Line, norm_key
 OK, WARN, FAIL = "ok", "warn", "fail"
 _RANK = {OK: 0, WARN: 1, FAIL: 2}
 
+# Проверки-мнения: в отчёте отдельным разделом, на итог книги не влияют (решение человека
+# 2026-12-23): ✅ значит «код проверил, всё на месте», и мнение модели этого не меняет.
+ADVISORY = {"рецензент"}
+
+
+def verdict(checks: list[Check]) -> str:
+    """Итог книги — худший статус проверок кода; проверки-мнения не считаются."""
+    return max(
+        (c.status for c in checks if c.name not in ADVISORY), key=_RANK.__getitem__, default=OK
+    )
+
+
 PAGE_WARN = 0.99  # покрытие страницы ниже — замечание
 PAGE_FAIL = 0.90  # ниже — провал
 TOTAL_FAIL = 0.98  # покрытие всей книги ниже — провал
@@ -85,6 +97,10 @@ EXPLAIN = {
     " книги, отклонено.",
     "вычитка": "Спорные склейки и переносы: что решили правила, что модель (узкие вопросы"
     " «склеить?», «дефис настоящий?»), правки применял код; почём.",
+    "рецензент": "Модель прочла скелет, начала и концы глав и выборку страниц (текст книги"
+    " рядом с картинкой PDF) и написала замечания читателя. Это мнение модели, а не проверка:"
+    " замечание бывает ложным, а их отсутствие ничего не гарантирует. Страницы и цитаты"
+    " замечаний сверены с PDF, непроверяемые отброшены.",
     "формат FB2": "Файл проходит схему FictionBook 2 и все внутренние ссылки ведут"
     " куда надо — читалка его откроет.",
 }
@@ -92,6 +108,12 @@ EXPLAIN = {
 OUTLINE_NOTE = (
     "Заголовки без текста: отступ — вложенность, в скобках — страница PDF и объём раздела."
     " Стройная книга — ровные главы без обрывков и мусора."
+)
+
+REVIEW_NOTE = (
+    "Мнение модели, а не гарантия: она смотрела на скелет и выборку страниц, как читатель."
+    " Страница и цитата каждого замечания есть в PDF, но само замечание может быть ложным."
+    " На итог отчёта (✅/⚠️/❌) рецензент не влияет: итог — только проверки кода."
 )
 
 # То, что отчёт не ловит: зелёный отчёт не гарантирует этого.
@@ -125,6 +147,15 @@ class Report:
     checks: list[Check]
     metrics: dict = field(default_factory=dict)
     outline: str = ""  # скелет книги (outline.render)
+    review: list[str] = field(default_factory=list)  # замечания рецензента (review.py)
+
+    def add(self, check: Check, review: list[str] | None = None) -> None:
+        """Проверка после основных (рецензент): перед «форматом FB2»; итог — заново, без
+        проверок-мнений (`ADVISORY`)."""
+        at = next((i for i, c in enumerate(self.checks) if c.name == "формат FB2"), None)
+        self.checks.insert(len(self.checks) if at is None else at, check)
+        self.review += review or []
+        self.status = verdict(self.checks)
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -134,8 +165,9 @@ class Report:
     def markdown(self, max_details: int = 15) -> str:
         mark = {OK: "✅", WARN: "⚠️", FAIL: "❌"}
         out = [f"# Отчёт проверок: {mark[self.status]} {VERDICT[self.status]}", "", LEGEND, ""]
-        for c in self.checks:
-            line = f"- {mark[c.status]} **{c.name}** — {c.summary}"
+
+        def item(c: Check, icon: str) -> None:
+            line = f"- {icon} **{c.name}** — {c.summary}"
             if c.name in EXPLAIN:  # два пробела — перенос строки в Markdown
                 line += f"  \n  _{EXPLAIN[c.name]}_"
             out.append(line)
@@ -143,6 +175,16 @@ class Report:
                 out.append(f"  - {d}")
             if len(c.details) > max_details:
                 out.append(f"  - … ещё {len(c.details) - max_details}")
+
+        for c in self.checks:
+            if c.name not in ADVISORY:
+                item(c, mark[c.status])
+        advisory = [c for c in self.checks if c.name in ADVISORY]
+        if advisory:
+            out += ["", "## Замечания рецензента", "", REVIEW_NOTE, ""]
+            for c in advisory:
+                item(c, "💬")
+            out += [f"- {x}" for x in self.review]
         if self.outline:
             out += ["", "## Скелет книги", "", OUTLINE_NOTE, "", self.outline]
         out += ["", "## Чего отчёт не проверяет", ""]
@@ -659,7 +701,7 @@ def run(
         )
     checks += extra_checks or []
     checks.append(check_format(fb2_path))
-    status = max((c.status for c in checks), key=_RANK.__getitem__)
+    status = verdict(checks)
     metrics["lines"] = len(doc.lines)
     metrics["pages"] = len(doc.pages)
     metrics["notes"] = len(book.notes)

@@ -168,7 +168,8 @@ def test_shape_reports_cite_paragraphs_separately():
     cites = ["the struggles of the urban poor and the growing anger among the"] * 8 + [FULL] * 4
     c = checks.check_shape(_shape_book([FULL] * 25, cites))
     assert c.numbers["broken"] == 0
-    assert c.numbers["inner"] == 12 and c.numbers["broken_inner"] > 0.6
+    # первый абзац врезки — шапка, он не считается
+    assert c.numbers["inner"] == 11 and c.numbers["broken_inner"] > 0.6
     assert c.status == checks.WARN and "во врезках" in c.summary
 
 
@@ -198,9 +199,14 @@ def test_headers_repeated_leak_warns():
     doc = _doc("Access for free at openstax.org", "body text")
     doc.lines[0].role = HEADER
     doc.pages = [Page(i, 100, 100) for i in range(400)]
-    leak = [para("Access for free at openstax.org", f"p0001l{i:03d}") for i in range(5)]
+    # строка на месте колонтитула (та же высота), не выброшенная как колонтитул
+    leak = [para("Access for free at openstax.org", "p0000l000") for _ in range(5)]
     book = Book("t", "en", sections=[Section(title=[para("Book")], content=leak)])
     c = checks.check_headers(doc, book)
     assert c.status == checks.WARN and "5 раз" in c.details[0], c
     c = checks.check_headers(doc, Book("t", "en", sections=[Section(content=leak[:4])]))
     assert c.status == checks.OK
+    # заголовок раздела с тем же текстом посреди страницы — не колонтитул
+    elsewhere = [para("Access for free at openstax.org", "p0000l001") for _ in range(5)]
+    c = checks.check_headers(doc, Book("t", "en", sections=[Section(content=elsewhere)]))
+    assert c.status == checks.OK, c

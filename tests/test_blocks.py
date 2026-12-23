@@ -213,6 +213,10 @@ def test_verse_like():
     assert not blocks.verse_like(prose)
     assert not blocks.verse_like(verse[:1])
     assert not blocks.verse_like(index)
+    # слова одной строки PDF отдельными «строками» на одной высоте
+    words = [_ln(0, "Александр", 100), _ln(0, "Николаевич", 170, 110)]
+    words[1].id = "p0000l001"
+    assert not blocks.verse_like(words)
 
 
 def test_plain_indent_group_is_not_aside():

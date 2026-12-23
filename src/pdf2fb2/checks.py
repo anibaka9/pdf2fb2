@@ -218,6 +218,7 @@ class Piece:
     mark_end: bool = False  # кончается надстрочной цифрой после буквы: «…второй²»
     sup_marks: int = 0  # надстрочных цифр после слова, не ставших ссылкой на сноску
     last: bool = False  # последний абзац блока (строка стихов, кончающая стихотворение)
+    first: bool = False  # первый абзац блока (шапка врезки)
 
 
 def _inline_text(inlines: list[Inline]) -> str:
@@ -279,7 +280,8 @@ def _sup_marks(inlines: list[Inline]) -> tuple[int, bool]:
 def _paras(kind: str, paras: list[Para]) -> Iterator[Piece]:
     for i, p in enumerate(paras):
         n, end = _sup_marks(p.inlines)
-        yield Piece(kind, _inline_text(p.inlines), list(p.sources), end, n, i == len(paras) - 1)
+        last = i == len(paras) - 1
+        yield Piece(kind, _inline_text(p.inlines), list(p.sources), end, n, last, i == 0)
 
 
 def _blocks(kind: str, blocks) -> Iterator[Piece]:
@@ -673,22 +675,31 @@ SUP_SHARE = 0.3  # меток без ссылки больше этой доли
 
 
 def check_headers(doc: Doc, book: Book) -> Check:
-    keys = {norm_key(ln.text) for ln in doc.lines if ln.role == HEADER}
-    keys = {k for k in keys if len(k) > 3}
-    leaked = [
-        p.text.strip()[:70]
-        for p in pieces(book)
-        if p.kind in ("para", "subtitle") and p.text and norm_key(p.text) in keys
-    ]
+    places: dict[str, set[int]] = {}  # текст колонтитула -> высоты, где он стоит
+    for ln in doc.lines:
+        if ln.role == HEADER:
+            places.setdefault(norm_key(ln.text), set()).add(round(ln.bbox[1]))
+    keys = {k for k in places if len(k) > 3}
+    lines = {ln.id: ln for ln in doc.lines}
+    leaked: list[tuple[str, bool]] = []  # (текст, стоит ли на месте колонтитула)
+    for p in pieces(book):
+        k = norm_key(p.text) if p.text else ""
+        if p.kind in ("para", "subtitle") and k in keys:
+            ln = lines.get(p.sources[0]) if p.sources else None
+            y = round(ln.bbox[1]) if ln else None
+            at_place = y is not None and any(abs(y - h) <= 3 for h in places[k])
+            leaked.append((p.text.strip()[:70], at_place))
     # название статьи на её первой странице совпадает с колонтитулом — это нормально;
-    # подозрительно, если таких абзацев много или один и тот же текст повторяется
-    # (OpenStax: «Access for free at openstax.org» 22 раза на 987 страниц — ниже 5%)
-    same = Counter(norm_key(t) for t in leaked)
+    # подозрительно, если таких абзацев много или один и тот же текст повторяется на месте
+    # колонтитула (OpenStax: «Access for free at openstax.org» 19 раз на 987 страниц —
+    # меньше 5%; заголовок раздела, совпавший с колонтитулом, стоит в другом месте)
+    same = Counter(norm_key(t) for t, at in leaked if at)
     repeated = [(k, n) for k, n in same.most_common() if n >= HEADER_REPEAT]
     bad = len(leaked) > max(5, 0.05 * len(doc.pages)) or bool(repeated)
-    first = {norm_key(t): t for t in reversed(leaked)}
-    details = [f"«{first[k]}» — {n} раз" for k, n in repeated]
-    details += [f"«{t}»" for t in leaked if same[norm_key(t)] < HEADER_REPEAT]
+    first = {norm_key(t): t for t, _ in reversed(leaked)}
+    rep = {k for k, _ in repeated}
+    details = [f"«{first[k]}» — {n} раз на месте колонтитула" for k, n in repeated]
+    details += [f"«{t}»" for t, at in leaked if not (at and norm_key(t) in rep)]
     return Check(
         "колонтитулы",
         WARN if bad else OK,
@@ -739,7 +750,9 @@ def check_shape(book: Book) -> Check:
     inner = [
         p
         for i, p in enumerate(ps)
-        if (p.kind == "cite" and counted(i, p)) or (p.kind == "poem" and p.last and p.text)
+        # шапка врезки («The Aztec Predict the Coming of the Spanish») точкой не кончается
+        if (p.kind == "cite" and counted(i, p) and not (p.first and len(p.text.strip()) <= 120))
+        or (p.kind == "poem" and p.last and p.text)
     ]
     ib = [p for p in inner if _broken(p)]
     ri = len(ib) / len(inner) if inner else 0.0

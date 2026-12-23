@@ -55,6 +55,9 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "formulas": ("формул", None),
     "review_notes": ("рецензент: замечаний", None),
     "review_dropped": ("рецензент: отброшено", None),
+    # переделка таблиц: больше переделанных — лучше, только если проверки не хуже
+    "repair_changed": ("переделка: переделано", None),
+    "repair_rolled_back": ("переделка: откат", None),
     # траты падают до нуля, когда ответы уже в кэше, — это не улучшение: только показываем
     "cost": ("траты, $", None),
     "seconds": ("время, с", None),
@@ -155,6 +158,10 @@ def summarize(report: dict) -> dict:
         "review_dropped": num("рецензент", "dropped"),
         "review_kinds": num("рецензент", "kinds"),
         "review_cost": num("рецензент", "cost"),
+        "repair_targets": num("переделка", "targets"),
+        "repair_changed": num("переделка", "changed"),
+        "repair_rolled_back": num("переделка", "rolled_back"),
+        "repair_cost": num("переделка", "cost"),
     }
 
 
@@ -339,6 +346,14 @@ def table(result: dict) -> str:
             lambda b: (
                 f"{b['review_notes']} (−{b.get('review_dropped') or 0})"
                 if b.get("review_notes") is not None
+                else "—"
+            ),
+        ),
+        (
+            "переделка",
+            lambda b: (
+                f"{b['repair_changed']}/{b['repair_targets']}"
+                if b.get("repair_targets") is not None
                 else "—"
             ),
         ),

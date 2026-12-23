@@ -211,27 +211,42 @@ def convert(
             ocr_check.summary += f"; VLM не вызван: {e}"
             ocr_check.status = checks.WARN
         extra.append(ocr_check)
-    stage("сборка")
-    built = build(doc, pdf)
-    book, stats = built.book, built.stats
-    (job.dir / "build").mkdir(exist_ok=True)
-    job.path("build", "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
+    from pdf2fb2 import structure
     from pdf2fb2.profile import apply_profile
     from pdf2fb2.proofread import proofread
 
+    # профиль — до сборки: название книги нужно и модели структуры
+    prof = None
     if client:
         stage("профиль")
         try:
             prof = quick_profile(job, client, doc)
-            apply_profile(book, prof)
-            got = [
-                k for k in ("title", "authors", "year", "genre", "annotation") if getattr(prof, k)
-            ]
-            st = checks.WARN if prof.rejected else checks.OK
-            msg = f"из модели: {', '.join(got) or 'ничего'}; ${prof.cost:.4f}"
-            extra.append(checks.Check("профиль", st, msg, prof.rejected))
         except BudgetExceeded as e:
             extra.append(checks.Check("профиль", checks.WARN, f"не выполнен: {e}"))
+    stage("сборка")
+    srev = structure.Result()
+
+    def revise(doc, by_page, found, body_size) -> None:
+        nonlocal srev
+        from pdf2fb2.build import _title
+
+        title = (prof.title if prof and prof.title else "") or _title(doc)
+        srev = structure.revise(doc, by_page, found, body_size, client, title)
+
+    built = build(doc, pdf, revise=revise)
+    book, stats = built.book, built.stats
+    (job.dir / "build").mkdir(exist_ok=True)
+    job.path("build", "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
+    job.path("build", "structure.json").write_text(
+        json.dumps(srev.__dict__, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    if prof is not None:
+        apply_profile(book, prof)
+        got = [k for k in ("title", "authors", "year", "genre", "annotation") if getattr(prof, k)]
+        st = checks.WARN if prof.rejected else checks.OK
+        msg = f"из модели: {', '.join(got) or 'ничего'}; ${prof.cost:.4f}"
+        extra.append(checks.Check("профиль", st, msg, prof.rejected))
+    extra.append(structure.check(srev))
     try:
         pr = proofread(book, built.hyphen_guesses, client, progress=stage("вычитка"))
         st = checks.WARN if pr.errors else checks.OK

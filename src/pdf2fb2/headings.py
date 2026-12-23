@@ -136,6 +136,11 @@ class Found:
     stats: Counter[str] = field(default_factory=Counter)
     why: str = ""  # почему выбран этот источник (для отчёта)
     expected: list[Entry] = field(default_factory=list)  # что обещает источник (для проверки)
+    # пункт источника (индекс в `expected`) -> заголовок, которым он стал (найденный или
+    # из текста пункта): по нему правки модели (`structure.py`) снимают пункты из проверки
+    entry_heading: dict[int, Heading] = field(default_factory=dict)
+    toc_pages: set[int] = field(default_factory=set)  # страницы печатного оглавления
+    revised: bool = False  # `expected` поправлен моделью (этап 17): добавлено, снято
 
 
 # --- строки и ряды ----------------------------------------------------------------------
@@ -617,7 +622,9 @@ def match_entries(entries: list[Entry], ctx: Ctx, found: Found) -> None:
             if not 0 <= page < n:
                 continue
             y = pos[2] if page == pos[0] else -1.0
-            synth.append((page, y, idx, Heading(e.level, [], e.title.strip(), page, y)))
+            h = Heading(e.level, [], e.title.strip(), page, y)
+            synth.append((page, y, idx, h))
+            found.entry_heading[idx] = h
             found.stats["toc_synthetic"] += 1
             at[idx] = (page, y, y, pos[1] if page == pos[0] else 0, "")
             pos = (page, at[idx][3], y)
@@ -625,6 +632,7 @@ def match_entries(entries: list[Entry], ctx: Ctx, found: Found) -> None:
         p, (i, lns) = hit
         found.stats["toc_matched"] += 1
         h = Heading(e.level, lns, page=p)
+        found.entry_heading[idx] = h
         for ln in lns:
             found.by_line[ln.id] = h
             ctx.used.add(ln.id)
@@ -657,6 +665,7 @@ def match_entries(entries: list[Entry], ctx: Ctx, found: Found) -> None:
             p, (i, lns) = hit
             found.stats["toc_matched"] += 1
             h = Heading(e.level, lns, page=p)
+            found.entry_heading[idx] = h
             # рубрика вверху страницы, но в потоке PDF — после названия статьи: ставим
             # перед следующим пунктом (по высоте), строки остаются источником заголовка
             if nxt is not None and hi[0] == p and hi[4] and lns[0].id > hi[4]:
@@ -668,7 +677,9 @@ def match_entries(entries: list[Entry], ctx: Ctx, found: Found) -> None:
             at[idx] = (p, lns[0].bbox[1], lns[-1].bbox[3], i + len(lns), lns[0].id)
             continue
         page, y = (hi[0], hi[1] - 0.01) if nxt is not None else (lo[0], 1e9)
-        synth.append((page, y, idx - 0.5, Heading(e.level, [], e.title.strip(), page, y)))
+        h = Heading(e.level, [], e.title.strip(), page, y)
+        found.entry_heading[idx] = h
+        synth.append((page, y, idx - 0.5, h))
         found.stats["toc_synthetic"] += 1
     for page, _y, _, h in sorted(synth, key=lambda x: (x[0], x[1], x[2])):
         found.synthetic.setdefault(page, []).append(h)
@@ -719,6 +730,7 @@ def find(doc: Doc, by_page: dict[int, list[Line]], body_size: float) -> Found:
     tocs = find_printed_toc(doc, by_page)
     toc_pages = {p for t in tocs for p in t.pages}
     ctx.skip_pages = toc_pages
+    found.toc_pages = set(toc_pages)
     offset = _page_offset(doc)
     best: tuple[int, PrintedToc, list[Entry]] | None = None
     real: list[PrintedToc] = []  # оглавления, чьи пункты нашлись в тексте
@@ -806,38 +818,7 @@ def typographic(ctx: Ctx, found: Found) -> None:
     по стилю (крупнее — выше)."""
     doc = ctx.doc
     body = ctx.body_size
-    groups: list[list[Row]] = []
-    for p in range(len(doc.pages)):
-        page = doc.pages[p]
-        lines = [ln for ln in ctx.by_page.get(p, []) if ln.role == BODY]
-        rows = _rows(lines)
-        prev: list[Row] | None = None
-        for k, r in enumerate(rows):
-            if not _candidate(r, rows, k, page, ctx):
-                prev = None
-                continue
-            st = _style(r, ctx)
-            if (
-                prev is not None
-                and _style(prev[-1], ctx) == st
-                and r.lines[0].bbox[1] - prev[-1].lines[-1].bbox[3] < 0.8 * r.size
-                and len(prev) < 4
-                and not _ENUM.match(r.text)
-            ):
-                prev.append(r)
-                continue
-            # «1» отдельной строкой над названием — метка того же заголовка
-            if (
-                prev is not None
-                and len(prev) == 1
-                and is_label(prev[0].text)
-                and not is_label(r.text)
-            ):
-                prev.append(r)
-                continue
-            prev = [r]
-            groups.append(prev)
-    groups = [g for g in groups if re.search(r"[^\W\d_]{2}", " ".join(r.text for r in g))]
+    groups = styled_groups(ctx)
     groups = _front_matter(groups, ctx)
     if not groups:
         return
@@ -885,6 +866,50 @@ def typographic(ctx: Ctx, found: Found) -> None:
             found.by_line[ln.id] = h
         found.stats["typographic_headings"] += 1
     _demote_title(found, ctx)
+
+
+def styled_groups(
+    ctx: Ctx, skip: set[str] | frozenset[str] = frozenset(), skip_pages: bool = False
+) -> list[list[Row]]:
+    """Выделенные ряды (`_candidate`: кегль, жирный, капс, область заголовка; одни в своей
+    колонке, не в таблице и не на рисунке), склеенные в группы: заголовок в 2–4 строки,
+    метка «1» над названием. Строки из `skip` (уже заголовки, выброшенные) не берутся,
+    `skip_pages` — без страниц печатного оглавления."""
+    doc = ctx.doc
+    groups: list[list[Row]] = []
+    for p in range(len(doc.pages)):
+        if skip_pages and p in ctx.skip_pages:
+            continue
+        page = doc.pages[p]
+        lines = [ln for ln in ctx.by_page.get(p, []) if ln.role == BODY and ln.id not in skip]
+        rows = _rows(lines)
+        prev: list[Row] | None = None
+        for k, r in enumerate(rows):
+            if not _candidate(r, rows, k, page, ctx):
+                prev = None
+                continue
+            st = _style(r, ctx)
+            if (
+                prev is not None
+                and _style(prev[-1], ctx) == st
+                and r.lines[0].bbox[1] - prev[-1].lines[-1].bbox[3] < 0.8 * r.size
+                and len(prev) < 4
+                and not _ENUM.match(r.text)
+            ):
+                prev.append(r)
+                continue
+            # «1» отдельной строкой над названием — метка того же заголовка
+            if (
+                prev is not None
+                and len(prev) == 1
+                and is_label(prev[0].text)
+                and not is_label(r.text)
+            ):
+                prev.append(r)
+                continue
+            prev = [r]
+            groups.append(prev)
+    return [g for g in groups if re.search(r"[^\W\d_]{2}", " ".join(r.text for r in g))]
 
 
 def _front_matter(groups: list[list[Row]], ctx: Ctx) -> list[list[Row]]:

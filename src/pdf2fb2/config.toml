@@ -32,6 +32,12 @@ reasoning_effort = "low"
 json = true
 timeout = 300
 
+[stages.structure]  # этап 17: правки скелета книги, один вызов на книгу
+model = "deepseek-v4.1-flash"
+max_tokens = 8000
+reasoning_effort = "none"
+json = true
+
 [stages.vision]  # страница картинкой: формулы, таблицы, сомнительные места
 model = "qwen3.8-flash"
 max_tokens = 8000

@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import statistics
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -117,12 +118,15 @@ _END_PUNCT = tuple('.!?…:;»"”)')
 # --- вход -------------------------------------------------------------------------------
 
 
-def build(doc: Doc, pdf_path: Path) -> Built:
-    """Собрать книгу; плюс счётчики правил и выброшенные строки (для отчёта)."""
+def build(doc: Doc, pdf_path: Path, revise: Callable | None = None) -> Built:
+    """Собрать книгу; плюс счётчики правил и выброшенные строки (для отчёта).
+
+    `revise(doc, by_page, found, body_size)` — правка найденных заголовков до сборки
+    (этап 17, `structure.revise`): меняет `found` на месте."""
     pdf = pymupdf.open(pdf_path)
     by_page = doc.page_lines()
     ctx = Ctx(doc, pdf, doc.stats.get("body_size") or 10.0, *_vocab(doc), by_page=by_page)
-    headings = _headings(doc, by_page, ctx)
+    headings = _headings(doc, by_page, ctx, revise)
 
     items: list[Item] = []
     emitted: set[int] = set()  # заголовки, уже вставленные в поток
@@ -1141,15 +1145,20 @@ def _norm(s: str) -> str:
     return " ".join(words(s))
 
 
-def _headings(doc: Doc, by_page: dict[int, list[Line]], ctx: Ctx) -> dict[str, Item]:
+def _headings(
+    doc: Doc, by_page: dict[int, list[Line]], ctx: Ctx, revise: Callable | None = None
+) -> dict[str, Item]:
     """Заголовки (`headings.find`): id строки -> Item заголовка (у всех строк одного
     заголовка — один Item); заголовки без строк — в `ctx.synthetic` по страницам."""
     found = find_headings(doc, by_page, ctx.body_size)
+    if revise is not None:
+        revise(doc, by_page, found, ctx.body_size)
     ctx.heading_source = found.source
     ctx.structure = {
         "source": found.source,
         "why": found.why,
         "expected": [(e.level, e.title) for e in found.expected if e.title.strip()],
+        "revised": found.revised,
     }
     ctx.stats.update(found.stats)
     ctx.dropped.update(found.dropped)

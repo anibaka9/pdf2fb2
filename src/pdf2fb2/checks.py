@@ -675,10 +675,11 @@ SUP_SHARE = 0.3  # меток без ссылки больше этой доли
 
 
 def check_headers(doc: Doc, book: Book) -> Check:
-    places: dict[str, set[int]] = {}  # текст колонтитула -> высоты, где он стоит
+    # текст колонтитула -> (высота, кегль), где и каким он стоит
+    places: dict[str, set[tuple[int, float]]] = {}
     for ln in doc.lines:
         if ln.role == HEADER:
-            places.setdefault(norm_key(ln.text), set()).add(round(ln.bbox[1]))
+            places.setdefault(norm_key(ln.text), set()).add((round(ln.bbox[1]), ln.size))
     keys = {k for k in places if len(k) > 3}
     lines = {ln.id: ln for ln in doc.lines}
     leaked: list[tuple[str, bool]] = []  # (текст, стоит ли на месте колонтитула)
@@ -686,8 +687,10 @@ def check_headers(doc: Doc, book: Book) -> Check:
         k = norm_key(p.text) if p.text else ""
         if p.kind in ("para", "subtitle") and k in keys:
             ln = lines.get(p.sources[0]) if p.sources else None
-            y = round(ln.bbox[1]) if ln else None
-            at_place = y is not None and any(abs(y - h) <= 3 for h in places[k])
+            # на месте колонтитула и его кеглем; заголовок главы вверху страницы — крупнее
+            at_place = ln is not None and any(
+                abs(ln.bbox[1] - h) <= 3 and abs(ln.size - sz) < 1 for h, sz in places[k]
+            )
             leaked.append((p.text.strip()[:70], at_place))
     # название статьи на её первой странице совпадает с колонтитулом — это нормально;
     # подозрительно, если таких абзацев много или один и тот же текст повторяется на месте

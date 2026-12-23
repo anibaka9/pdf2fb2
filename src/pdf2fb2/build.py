@@ -1459,6 +1459,7 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
             if (
                 prev is not None
                 and nxt is not None
+                and b.inside  # до и после — основной текст, а не соседняя помета
                 and b.end not in blocks
                 and (B.broken(prev.inlines) or B.continues(nxt.inlines))
             ):
@@ -1571,7 +1572,9 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
 
 
 def _on_margin(g) -> bool:
-    return bool(g.sig) and g.sig[-1] == "на полях"
+    """Группа на полях текстовой книги; у скана порядок строк и их место ненадёжны (рубрики
+    Киселёва распознаются вперемешку с текстом) — там пометы не трогаем."""
+    return bool(g.sig) and g.sig[-1] == "на полях" and g.sig[0] != "скан"
 
 
 def _join_items(a: Item, b: Item, ctx: Ctx) -> None:

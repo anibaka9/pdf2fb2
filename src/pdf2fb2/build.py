@@ -167,6 +167,7 @@ def build(doc: Doc, pdf_path: Path, revise: Callable | None = None) -> Built:
                     if id(h) in emitted:
                         continue
                     emitted.add(id(h))
+                    _heading_refs(h, labels, ctx)
                     items.append(h)
                     open_para = None
                 continue  # строка уже вошла в заголовок
@@ -1186,13 +1187,39 @@ def _title_text(it: Item) -> str:
 
 
 def _join_title(lines: list[Line]) -> list[Inline]:
+    """Текст заголовка; надстрочные метки («Субстрат⁵⁷») — `sup`, чтобы сноски и концевые
+    примечания нашли в заголовке свою ссылку, а не потеряли её."""
     out: list[Inline] = []
     for ln in lines:
-        t = ln.text.strip().replace("\u00ad", "")
         if out:
             out.append(Text(" "))
-        out.append(Text(t))
+        spans = [sp for sp in ln.spans if sp.text]
+        for k, sp in enumerate(spans):
+            t = sp.text.replace("\u00ad", "")
+            if k == 0:
+                t = t.lstrip()
+            if k == len(spans) - 1:
+                t = t.rstrip()
+            sup = _span_style(sp, ln.size) == "sup" and _NOTE_LABEL.match(t)
+            out.append(Styled("sup", [Text(t.strip())]) if sup else Text(t))
     return _merge(out)
+
+
+def _heading_refs(h: Item, labels: dict[str, str], ctx: Ctx) -> None:
+    """Метки сносок этой страницы в заголовке -> NoteRef (как в абзаце)."""
+    if not labels:
+        return
+    for p in h.title:
+        res: list[Inline] = []
+        for x in p.inlines:
+            if isinstance(x, Styled) and x.style == "sup":
+                t = _plain(x.children).strip()
+                if t in labels:
+                    res.append(NoteRef(labels.pop(t), t))
+                    ctx.stats["note_refs"] += 1
+                    continue
+            res.append(x)
+        p.inlines = res
 
 
 # --- секции -----------------------------------------------------------------------------

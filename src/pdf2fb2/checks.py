@@ -722,14 +722,22 @@ HYPHEN_WARN = 0.01  # доля абзацев, кончающихся неубр
 _PAGE_MARK = re.compile(r"\[\s*[0-9ivxlcdm]{1,5}\s*\]$", re.I)  # «…young ladies of [241]»
 
 
-def _broken(p: Piece) -> bool:
+def _broken(p: Piece, nxt: Piece | None = None) -> bool:
     """Абзац оборван посреди предложения: кончается буквой, запятой, дефисом или скобкой,
-    меткой страницы оригинала «[241]» (метка на полях вклинилась в поток) или надстрочной
-    цифрой после слова (нераспознанная ссылка на сноску внизу страницы)."""
+    надстрочной цифрой после слова (нераспознанная ссылка на сноску внизу страницы) или
+    меткой страницы оригинала «[241]», после которой абзац продолжается со строчной (метка
+    на полях вклинилась в поток; подпись «Данные: Epoch AI [14]» — не обрыв)."""
     t = p.text.strip()
-    return bool(t) and (
-        t[-1].isalpha() or t[-1] in ",-(" or p.mark_end or bool(_PAGE_MARK.search(t))
-    )
+    if not t:
+        return False
+    if t[-1].isalpha() or t[-1] in ",-(" or p.mark_end:
+        return True
+    return _page_mark_break(p, nxt)
+
+
+def _page_mark_break(p: Piece, nxt: Piece | None) -> bool:
+    head = nxt.text.lstrip()[:1] if nxt is not None else ""
+    return bool(_PAGE_MARK.search(p.text.strip())) and head.islower()
 
 
 def check_shape(book: Book) -> Check:
@@ -748,6 +756,7 @@ def check_shape(book: Book) -> Check:
             and not (i + 1 < len(ps) and ps[i + 1].kind == "formula")
         )
 
+    nxt = {id(p): ps[i + 1] if i + 1 < len(ps) else None for i, p in enumerate(ps)}
     paras = [p for i, p in enumerate(ps) if p.kind == "para" and counted(i, p)]
     # строки стихов кончаются как угодно, оборвано только стихотворение целиком
     inner = [
@@ -757,13 +766,13 @@ def check_shape(book: Book) -> Check:
         if (p.kind == "cite" and counted(i, p) and not (p.first and len(p.text.strip()) <= 120))
         or (p.kind == "poem" and p.last and p.text)
     ]
-    ib = [p for p in inner if _broken(p)]
+    ib = [p for p in inner if _broken(p, nxt[id(p)])]
     ri = len(ib) / len(inner) if inner else 0.0
     numbers: dict = {"paras": len(paras), "inner": len(inner), "broken_inner": round(ri, 4)}
     if len(paras) < 20:
         short = f"абзацев для оценки мало ({len(paras)})"
         return Check("форма абзацев", OK, short, [], numbers)
-    broken = [p for p in paras if _broken(p)]
+    broken = [p for p in paras if _broken(p, nxt[id(p)])]
     hyph = [p for p in paras if re.search(r"[^\W\d_][-\u2010]$", p.text.strip())]
     rb, rh = len(broken) / len(paras), len(hyph) / len(paras)
     inner_bad = len(inner) >= 10 and ri > BROKEN_WARN
@@ -772,7 +781,7 @@ def check_shape(book: Book) -> Check:
         f"оборваны посреди предложения {rb:.0%}, кончаются переносом {rh:.1%}"
         f" (из {len(paras)} абзацев)"
     )
-    marks = sum(bool(_PAGE_MARK.search(p.text.strip())) for p in broken)
+    marks = sum(_page_mark_break(p, nxt[id(p)]) for p in broken)
     sups = sum(p.mark_end for p in broken)
     if marks or sups:
         why = []

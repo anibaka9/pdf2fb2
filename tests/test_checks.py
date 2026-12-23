@@ -152,7 +152,11 @@ def test_shape_counts_page_marks_and_sup_marks():
     слова, оборван: раньше «]» и цифра считались концом предложения (holdout4, Dent)."""
     from pdf2fb2.book import Styled
 
-    texts = [FULL] * 14 + ["…two prepossessing young ladies of [241]"] * 3
+    texts = [FULL] * 14
+    for _ in range(3):
+        texts += ["…two prepossessing young ladies of [241]", "appearance and manners. " + FULL]
+    # подпись со ссылкой, следующий абзац с прописной, — не обрыв
+    texts += ["Figure 3. Problems of research level by year. Data: Epoch AI [14]", FULL]
     book = _shape_book(texts)
     sup = Para(
         [Text("he worked a lot on the second edition of the book"), Styled("sup", [Text("2")])]
@@ -161,7 +165,7 @@ def test_shape_counts_page_marks_and_sup_marks():
     book.sections[0].content += [sup] * 3
     c = checks.check_shape(book)
     assert c.numbers["broken_marks"] == 3 and c.numbers["broken_sup"] == 3, c
-    assert c.status == checks.WARN  # 6 из 20 — 30%
+    assert c.status == checks.WARN  # 6 из 25
 
 
 def test_shape_reports_cite_paragraphs_separately():

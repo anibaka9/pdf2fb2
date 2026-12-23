@@ -227,7 +227,7 @@ def _inline_text(inlines: list[Inline]) -> str:
         match x:
             case NoteRef():
                 pass
-            case Styled(style="sup", children=c):
+            case Styled(style="sup" | "sub", children=c):
                 out.append(f" {_inline_text(c)} ")
             case Styled(children=c) | Link(children=c):
                 out.append(_inline_text(c))
@@ -237,6 +237,10 @@ def _inline_text(inlines: list[Inline]) -> str:
 
 
 _MARK = re.compile(r"\d{1,3}")
+_FUNCS = frozenset(
+    "sin cos tan tg cot ctg sec csc sinh cosh tanh coth arcsin arccos arctan arctg log lg"
+    " exp lim max min sup inf det deg dim ker mod".split()
+)
 
 
 def _sup_marks(inlines: list[Inline]) -> tuple[int, bool]:
@@ -261,8 +265,10 @@ def _sup_marks(inlines: list[Inline]) -> tuple[int, bool]:
     n, end, before = 0, False, ""
     for i, (t, sup) in enumerate(flat):
         if sup and _MARK.fullmatch(t.strip()):
-            # слово от трёх букв (возможно, с кавычкой): «πr³», «(5x−5)²» — степени
-            if re.search(r"(^|[\s(«“\"])[^\W\d_]{3,}[»”\")]?$", before):
+            # слово от трёх букв (возможно, с кавычкой): «πr³», «(5x−5)²» — степени,
+            # «sin² x», «log₂» — функции
+            m = re.search(r"(?:^|[\s(«“\"])([^\W\d_]{3,})[»”\")]?$", before)
+            if m and m.group(1).lower() not in _FUNCS:
                 n += 1
                 rest = "".join(x for x, _ in flat[i + 1 :]).strip()
                 end = not rest

@@ -216,7 +216,10 @@ def test_subscript_is_sub_not_sup(tmp_path):
     )
     pdf = tmp_path / "s.pdf"
     doc.save(pdf)
-    built = build(extract(pdf), pdf)
+    ir = extract(pdf)
+    built = build(ir, pdf)
+    report = checks.run(ir, built.book, extra_dropped=built.dropped)
+    assert status_of(report, "покрытие слов") == checks.OK, report.markdown()
     styled = [
         (x.style, checks._inline_text(x.children).strip())
         for s in built.book.sections

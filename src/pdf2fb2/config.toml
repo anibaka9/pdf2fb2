@@ -44,9 +44,15 @@ max_tokens = 4000
 reasoning_effort = "none"
 timeout = 180
 
-[stages.vision]  # страница картинкой: формулы, таблицы, сомнительные места
+[stages.repair]  # этап 19: переделка разорванных таблиц — картинка области + строки слоя с id
+# «рассуждения» low: без них модель теряла строку или путала шапку в 4 из 6 таблиц (decisions.md)
 model = "qwen3.8-flash"
 max_tokens = 8000
+reasoning_effort = "low"
+json = true
+timeout = 180
+max_calls = 20  # переделок на книгу
+max_usd = 0.05  # потолок этапа на книгу
 
 [stages.ocr]  # скан/испорченный слой: страница картинкой -> текст строка в строку
 model = "qwen3.8-flash"

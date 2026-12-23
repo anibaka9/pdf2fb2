@@ -46,6 +46,6 @@ def test_cache_ledger_budget(client):
 
 
 def test_images_payload(client):
-    client.chat("vision", "что тут", images=[b"\x89PNG"])
+    client.chat("repair", "что тут", images=[b"\x89PNG"])
     content = client.calls[0]["messages"][-1]["content"]
     assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")

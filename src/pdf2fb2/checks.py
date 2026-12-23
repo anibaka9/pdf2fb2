@@ -85,6 +85,10 @@ EXPLAIN = {
     " книги, отклонено.",
     "вычитка": "Спорные склейки и переносы: что решили правила, что модель (узкие вопросы"
     " «склеить?», «дефис настоящий?»), правки применял код; почём.",
+    "рецензент": "Модель прочла скелет, начала и концы глав и выборку страниц (текст книги"
+    " рядом с картинкой PDF) и написала замечания читателя. Это мнение модели, а не проверка:"
+    " замечание бывает ложным, а их отсутствие ничего не гарантирует. Страницы и цитаты"
+    " замечаний сверены с PDF, непроверяемые отброшены.",
     "формат FB2": "Файл проходит схему FictionBook 2 и все внутренние ссылки ведут"
     " куда надо — читалка его откроет.",
 }
@@ -92,6 +96,11 @@ EXPLAIN = {
 OUTLINE_NOTE = (
     "Заголовки без текста: отступ — вложенность, в скобках — страница PDF и объём раздела."
     " Стройная книга — ровные главы без обрывков и мусора."
+)
+
+REVIEW_NOTE = (
+    "Мнение модели, а не гарантия: она смотрела на скелет и выборку страниц, как читатель."
+    " Страница и цитата каждого замечания есть в PDF, но само замечание может быть ложным."
 )
 
 # То, что отчёт не ловит: зелёный отчёт не гарантирует этого.
@@ -125,6 +134,14 @@ class Report:
     checks: list[Check]
     metrics: dict = field(default_factory=dict)
     outline: str = ""  # скелет книги (outline.render)
+    review: list[str] = field(default_factory=list)  # замечания рецензента (review.py)
+
+    def add(self, check: Check, review: list[str] | None = None) -> None:
+        """Проверка после основных (рецензент): перед «форматом FB2», статус — заново."""
+        at = next((i for i, c in enumerate(self.checks) if c.name == "формат FB2"), None)
+        self.checks.insert(len(self.checks) if at is None else at, check)
+        self.review += review or []
+        self.status = max((c.status for c in self.checks), key=_RANK.__getitem__)
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,6 +160,9 @@ class Report:
                 out.append(f"  - {d}")
             if len(c.details) > max_details:
                 out.append(f"  - … ещё {len(c.details) - max_details}")
+        if self.review:
+            out += ["", "## Замечания рецензента", "", REVIEW_NOTE, ""]
+            out += [f"- {x}" for x in self.review]
         if self.outline:
             out += ["", "## Скелет книги", "", OUTLINE_NOTE, "", self.outline]
         out += ["", "## Чего отчёт не проверяет", ""]

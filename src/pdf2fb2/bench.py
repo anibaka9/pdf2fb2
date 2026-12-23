@@ -45,6 +45,8 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "tables": ("таблиц", None),
     "images": ("рисунков", None),
     "formulas": ("формул", None),
+    "review_notes": ("рецензент: замечаний", None),
+    "review_dropped": ("рецензент: отброшено", None),
     # траты падают до нуля, когда ответы уже в кэше, — это не улучшение: только показываем
     "cost": ("траты, $", None),
     "seconds": ("время, с", None),
@@ -137,6 +139,11 @@ def summarize(report: dict) -> dict:
         "images": m.get("blocks_image"),
         "formulas": m.get("blocks_formula"),
         "pages": m.get("pages"),
+        # рецензент — мнение модели: число замечаний показываем, но не оцениваем
+        "review_notes": num("рецензент", "notes"),
+        "review_dropped": num("рецензент", "dropped"),
+        "review_kinds": num("рецензент", "kinds"),
+        "review_cost": num("рецензент", "cost"),
     }
 
 
@@ -280,6 +287,14 @@ def table(result: dict) -> str:
             lambda b: (
                 f"{b.get('notes', '—')}/{b.get('note_refs', '—')}"
                 if b.get("notes") is not None
+                else "—"
+            ),
+        ),
+        (
+            "рецензент",
+            lambda b: (
+                f"{b['review_notes']} (−{b.get('review_dropped') or 0})"
+                if b.get("review_notes") is not None
                 else "—"
             ),
         ),

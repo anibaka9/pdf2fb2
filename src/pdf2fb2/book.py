@@ -82,6 +82,7 @@ class Cell:
     header: bool = False
     colspan: int = 1
     rowspan: int = 1
+    sources: list[str] = field(default_factory=list)  # строки PDF ячейки (этап 19)
 
 
 @dataclass

@@ -113,6 +113,8 @@ class Built:
     # откуда взята структура и что обещал источник: (уровень, заголовок) — для проверки
     structure: dict = field(default_factory=dict)
     blocks: object | None = None  # blocks.Result: виды блоков (этап 17)
+    # текст ячейки таблицы из строк PDF по id (этап 19, `repair`): переносы — как в абзацах
+    cell: Callable[[list[str]], list[Inline]] | None = None
 
 
 _BULLET = re.compile(r"^\s*([•▪◦●■–—\-*]|\d{1,2}[.)]|[a-zа-я]\))[\s\t]", re.I)
@@ -223,7 +225,19 @@ def build(
     )
     if ctx.binaries and doc.pages and (not by_page.get(0) or ctx.stats["ocr_cover"]):
         book.cover_id = ctx.binaries[0].id
-    return Built(book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses, ctx.structure, block_res)
+    lines_by_id = {ln.id: ln for ln in doc.lines}
+
+    def cell(ids: list[str]) -> list[Inline]:
+        it = Item("para")
+        for ln in sorted(
+            (lines_by_id[i] for i in ids), key=lambda x: (round(x.bbox[1]), x.bbox[0])
+        ):
+            _append_line(it, ln, ln.page, {}, ctx)
+        return it.inlines
+
+    return Built(
+        book, dict(ctx.stats), ctx.dropped, ctx.hyphen_guesses, ctx.structure, block_res, cell
+    )
 
 
 # --- словарь документа ------------------------------------------------------------------
@@ -1013,7 +1027,12 @@ def _tables(
         rows: list[list[Cell]] = []
         for i, cr in enumerate(cells):
             for split in _split_row(cr):
-                rows.append([Cell(_cell_inlines(c, pno, ctx), header=i == 0) for c in split])
+                rows.append(
+                    [
+                        Cell(_cell_inlines(c, pno, ctx), header=i == 0, sources=[ln.id for ln in c])
+                        for c in split
+                    ]
+                )
         src = [ln.id for ln in sorted(inside, key=lambda x: (x.bbox[1], x.bbox[0]))]
         taken.update(src)
         ctx.stats["tables"] += 1

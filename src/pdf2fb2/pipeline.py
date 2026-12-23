@@ -167,14 +167,43 @@ def _review(job: Job, doc: Doc, book, report: checks.Report, pdf: Path, client, 
     from pdf2fb2.review import review
 
     if client is None:
-        return checks.Check("рецензент", checks.OK, "пропущен: без моделей"), []
+        return checks.Check("рецензент", checks.OK, "пропущен: без моделей"), [], []
     stage("рецензент")
     try:
         rv = review(doc, book, report.checks, pdf, client, structure)
     except BudgetExceeded as e:
-        return checks.Check("рецензент", checks.WARN, f"не выполнен: {e}"), []
+        return checks.Check("рецензент", checks.WARN, f"не выполнен: {e}"), [], []
     rv.save(job.path("review", "review.json"))
-    return rv.check(), rv.lines()
+    return rv.check(), rv.lines(), rv.notes
+
+
+def _repair(job: Job, doc: Doc, book, pdf: Path, client, built, notes, stage):
+    """Этап 19: переделка разорванных таблиц (VLM + проверка кодом + откат). Без моделей —
+    пропуск с замечанием в отчёте."""
+    from pdf2fb2 import repair
+
+    if client is None:
+        return repair.Result(skipped="без моделей")
+    stage("переделка")
+    res = repair.repair(doc, book, pdf, client, built.cell, notes)
+    res.save(job.path("repair", "repair.json"))
+    return res
+
+
+def _worse(before: checks.Report, after: checks.Report) -> str:
+    """Чем проверки полноты после переделки хуже, чем до; пусто — не хуже."""
+    rank = {checks.OK: 0, checks.WARN: 1, checks.FAIL: 2}
+    b = {c.name: c for c in before.checks}
+    for c in after.checks:
+        old = b.get(c.name)
+        if c.name in ("происхождение", "покрытие слов", "лишний текст", "формат FB2") and old:
+            if rank[c.status] > rank[old.status]:
+                return f"«{c.name}» стала {c.status}"
+            for k in ("coverage", "low_pages", "extra"):
+                o, n = old.numbers.get(k), c.numbers.get(k)
+                if o is not None and n is not None and (n < o if k == "coverage" else n > o):
+                    return f"«{c.name}»: {k} {o} → {n}"
+    return ""
 
 
 def convert(
@@ -271,15 +300,36 @@ def convert(
     write(book, output)
     rules = ", ".join(f"{k}: {v}" for k, v in sorted(stats.items()))
     rules_check = checks.Check("правила сборки", checks.OK, rules)
-    report = checks.run(
-        doc,
-        book,
-        fb2_path=output,
-        extra_dropped=built.dropped,
-        extra_checks=[rules_check, *extra],
-        structure=built.structure,
+
+    def run_checks() -> checks.Report:
+        return checks.run(
+            doc,
+            book,
+            fb2_path=output,
+            extra_dropped=built.dropped,
+            extra_checks=[rules_check, *extra],
+            structure=built.structure,
+        )
+
+    report = run_checks()
+    rv_check, rv_lines, rv_notes = _review(
+        job, doc, book, report, pdf, client, built.structure, stage
     )
-    report.add(*_review(job, doc, book, report, pdf, client, built.structure, stage))
+    fix = _repair(job, doc, book, pdf, client, built, rv_notes, stage)
+    if fix.changed:
+        # книга изменилась: FB2 и проверки кода — заново; рецензент видел книгу до переделки
+        write(book, output)
+        after = run_checks()
+        why = _worse(report, after)
+        if why:  # полнота пострадала — все переделки назад
+            fix.undo(f"откат всех переделок: {why}")
+            write(book, output)
+        else:
+            report = after
+            rv_check.summary += "; смотрел книгу до переделки"
+        fix.save(job.path("repair", "repair.json"))
+    report.add(fix.check())
+    report.add(rv_check, rv_lines)
     report.save(job.path("report", "report.json"))
     output.with_suffix(".report.md").write_text(report.markdown(), encoding="utf-8")
     return report

@@ -89,3 +89,29 @@ def test_text_over_page_image_is_text(tmp_path):
     text = " ".join(t for s in built.book.sections for t in paras(s))
     assert "4.10" in text and "5.10" in text, text[-500:]
     assert built.stats.get("figures", 0) == 0
+
+
+def test_footnote_marker_in_heading_is_linked(tmp_path):
+    """Метка сноски в заголовке («Chapter One¹») — ссылка на сноску, а не цифра в тексте
+    заголовка: иначе сноска остаётся без ссылки (так теряла их Mathematica, этап 17)."""
+    import pymupdf
+    from conftest import line
+
+    from pdf2fb2.book import NoteRef
+    from pdf2fb2.build import build
+    from pdf2fb2.extract import extract
+
+    doc = pymupdf.open()
+    pg = doc.new_page(width=420, height=600)
+    pg.insert_text((40, 60), "Chapter One", fontsize=16, fontname="tibo")
+    pg.insert_text((40 + pymupdf.get_text_length("Chapter One", "tibo", 16), 54), "1", fontsize=8)
+    y = line(pg, 100, [("The first paragraph starts here and it goes on", 10, 0)], x=52)
+    line(pg, y, [("to the end of the page.", 10, 0)], justify=False)
+    line(pg, 540, [("1", 6, 4), (" A note on the chapter title.", 8, 0)], justify=False, size=8)
+    doc.set_toc([[1, "Chapter One", 1]])
+    pdf = tmp_path / "h.pdf"
+    doc.save(pdf)
+    built = build(extract(pdf), pdf)
+    (sec,) = built.book.sections
+    refs = [x for p in sec.title for x in p.inlines if isinstance(x, NoteRef)]
+    assert len(refs) == 1 and built.book.notes, (sec.title, built.book.notes)

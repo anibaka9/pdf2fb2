@@ -149,20 +149,26 @@ def test_without_model_book_is_unchanged_and_warned(tmp_path):
 
 
 def test_model_roles_are_validated(tmp_path):
-    """Роль не из списка и чужая группа отклоняются; подпись «Листинг N» — не врезка."""
+    """Роль не из списка и чужая группа отклоняются; подпись «Листинг N» — не врезка;
+    рубрика не на полях и эпиграф не под заголовком остаются текстом."""
     g1 = blocks.Group("g1", ("x", 8.0, "", ""), [], head="листинг # #")
     g2 = blocks.Group("g2", ("x", 8.0, "", ""), [])
+    g3 = blocks.Group("g3", ("x", 8.0, "", "отступ 20"), [])  # не на полях
+    b = blocks.Block("g4", 0, 1, [], ["x"])
+    g4 = blocks.Group("g4", ("x", 8.0, "", "отступ 20"), [b])  # не под заголовком
     res = blocks.Result()
     data = {
         "groups": [
             {"group": "g1", "role": "врезка"},
             {"group": "g2", "role": "таблица"},
             {"group": "g9", "role": "врезка"},
+            {"group": "g3", "role": "рубрика на полях"},
+            {"group": "g4", "role": "эпиграф"},
         ]
     }
-    blocks.roles_from(data, [g1, g2], res)
-    assert g1.role == "обычный текст" and g2.role == ""
-    assert len(res.rejected) == 3, res.rejected
+    blocks.roles_from(data, [g1, g2, g3, g4], res)
+    assert g1.role == g3.role == g4.role == "обычный текст" and g2.role == ""
+    assert len(res.rejected) == 5, res.rejected
 
 
 def test_ask_sends_catalog_with_images(tmp_path):

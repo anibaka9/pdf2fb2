@@ -1309,6 +1309,7 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
     out: list[Item] = []
     skip: set[int] = set()
     n_margin = 0
+    made: set[int] = set()  # id() элементов, созданных здесь (их и проверяем)
     last_cite = ""  # роль врезки, которой кончается `out` (продолжение — в ту же цитату)
     for i, it in enumerate(items):
         if out and out[-1].kind != "block":
@@ -1320,14 +1321,17 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
             continue
         b, g = blocks[i]
         role = g.role
-        if role in ("обычный текст", "заголовок") or B.is_caption(b.header):
+        prev = out[-1] if out and out[-1].kind == "para" else None
+        # одна строка после абзаца, оборванного посреди предложения, — вставка в строку
+        # (капитель, другой шрифт), а не блок: её склеит вычитка
+        inline = len(b.lines) == 1 and prev is not None and B.broken(prev.inlines)
+        if role in ("обычный текст", "заголовок") or B.is_caption(b.header) or inline:
             out.extend(items[b.start : b.end])
             skip.update(range(b.start, b.end))
             continue
         skip.update(range(b.start, b.end))
         src = items[b.start : b.end]
         paras_ = [Para(_sanitize_inlines(x.inlines), list(x.sources)) for x in src]
-        prev = out[-1] if out and out[-1].kind == "para" else None
         nxt = items[b.end] if b.end < len(items) and items[b.end].kind == "para" else None
         mid = (
             prev is not None
@@ -1385,6 +1389,8 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
             item = Item("block", block=Cite(paras_))
             if role in ("врезка", "письмо"):
                 last_cite = role
+        if item is not None:
+            made.add(id(item))
         if mid and prev is not None and nxt is not None:
             # абзац, разрезанный блоком: склеить, блок — после абзаца
             _join_items(prev, nxt, ctx)
@@ -1398,7 +1404,7 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
         if item is not None:
             out.append(item)
     res.applied = +res.applied  # без нулей (стихи, ставшие эпиграфом)
-    _block_checks(out, groups, ctx, res, body_fam)
+    _block_checks(out, made, groups, ctx, res)
     return out, res
 
 
@@ -1416,13 +1422,13 @@ def _join_items(a: Item, b: Item, ctx: Ctx) -> None:
     a.lines_inl += b.lines_inl
 
 
-def _block_checks(out: list[Item], groups: list, ctx: Ctx, res, body_fam: str) -> None:
+def _block_checks(out: list[Item], made: set[int], groups: list, ctx: Ctx, res) -> None:
     """Блок не посреди абзаца; граница блока — там, где меняется оформление."""
     from pdf2fb2 import blocks as B
 
     lines = ctx._lines
     for k, it in enumerate(out):
-        if it.kind not in ("block", "epigraph") and not (it.kind == "para" and it.subtitle):
+        if id(it) not in made:
             continue
         prev = out[k - 1] if k > 0 and out[k - 1].kind == "para" else None
         nxt = out[k + 1] if k + 1 < len(out) and out[k + 1].kind == "para" else None

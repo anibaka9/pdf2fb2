@@ -578,8 +578,16 @@ def roles_from(data: dict, groups: list[Group], res: Result) -> None:
         if role not in ROLES:
             res.rejected.append(f"{g.key}: роль «{role}» не из списка")
             continue
+        why = ""
         if role in BLOCK_ROLES and is_caption(g.head):
-            res.rejected.append(f"{g.key}: «{role}» — у группы шапка подписи «{g.head}»")
+            why = f"у группы шапка подписи «{g.head}»"
+        elif role in ("заметка на полях", "рубрика на полях") and g.sig[-1] != "на полях":
+            why = "группа не на полях"
+        elif role == "эпиграф" and sum(b.under for b in g.blocks) < 0.5 * len(g.blocks):
+            n = sum(b.under for b in g.blocks)
+            why = f"под заголовком только {n} из {len(g.blocks)} блоков"
+        if why:
+            res.rejected.append(f"{g.key}: «{role}» отклонена — {why}; оставлен текстом")
             role = "обычный текст"
         g.role, g.why = role, str(x.get("why") or "").strip()
         res.roles[g.key] = f"{role} — {'; '.join(g.features[:2])}, блоков {len(g.blocks)}"

@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
+from pdf2fb2 import blockref
 from pdf2fb2.checks import ADVISORY
 
 SAMPLES = Path("~/books/samples").expanduser()
@@ -43,6 +44,8 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "struct_model_added": ("модель: заголовков добавлено", None),
     "struct_model_removed": ("модель: заголовков снято", None),
     "struct_model_rejected": ("модель: правок отклонено", None),
+    "blocks_hit": ("блоки: примеров эталона на месте", True),
+    "blocks_false": ("блоки: обычный текст ушёл в блок", False),
     "notes": ("сносок", None),
     "note_refs": ("ссылок на сноски", None),
     "notes_dangling": ("ссылок без сноски", False),
@@ -81,10 +84,10 @@ def find_reference(directory: Path, stem: str, suffix: str = ".txt") -> Path | N
     return max(cands, key=lambda f: len(f.stem)) if cands else None
 
 
-# Точка расширения: эталоны других видов (`<samples>/<папка>/<имя>.txt`) → оценщик
-# (FB2, файл эталона) → словарь цифр. Эталон видов блоков (`blocks/`) готовится; пока его
-# формат не задан, оценщика нет — в итоге отмечается только, что эталон есть.
-SCORERS: dict[str, Callable[[Path, Path], dict] | None] = {"blocks": None}
+# Эталоны других видов (`<samples>/<папка>/<имя>.txt`) → оценщик (FB2, файл эталона) →
+# словарь цифр. Виды блоков (`blocks/`) — `blockref.score`; без оценщика (None) в итоге
+# отмечается только, что эталон есть.
+SCORERS: dict[str, Callable[[Path, Path], dict] | None] = {"blocks": blockref.score}
 
 
 def revision() -> str:
@@ -196,6 +199,9 @@ def run_book(pdf: Path, work: Path, llm: bool, samples: Path, force: bool = Fals
         if ref is None:
             continue
         row[kind] = scorer(out, ref) if scorer else {"reference": ref.name, "scored": False}
+    sc = row.get("blocks") or {}
+    if sc.get("scored"):
+        row.update(blocks_hit=sc["hit"], blocks_found=sc["found"], blocks_false=sc["false"])
     return row
 
 
@@ -315,6 +321,10 @@ def table(result: dict) -> str:
                 if "outline_recall" in b
                 else "—"
             ),
+        ),
+        (
+            "блоки",
+            lambda b: f"{b['blocks_hit']}/{b['blocks_found']}" if "blocks_hit" in b else "—",
         ),
         (
             "сноски",

@@ -191,6 +191,8 @@ def _epigraph(parent: etree._Element, ep: Epigraph) -> None:
     el = _e(parent, "epigraph")
     for p in ep.paras:
         _p(el, p, "p")
+    if ep.poem is not None:
+        _poem(el, ep.poem)
     for p in ep.author:
         _p(el, p, "text-author")
 

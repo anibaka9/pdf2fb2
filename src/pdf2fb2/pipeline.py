@@ -211,7 +211,7 @@ def convert(
             ocr_check.summary += f"; VLM не вызван: {e}"
             ocr_check.status = checks.WARN
         extra.append(ocr_check)
-    from pdf2fb2 import structure
+    from pdf2fb2 import blocks, structure
     from pdf2fb2.profile import apply_profile
     from pdf2fb2.proofread import proofread
 
@@ -233,7 +233,14 @@ def convert(
         title = (prof.title if prof and prof.title else "") or _title(doc)
         srev = structure.revise(doc, by_page, found, body_size, client, title)
 
-    built = build(doc, pdf, revise=revise)
+    def classify(groups, pdf_doc):
+        from pdf2fb2.build import _title
+
+        title = (prof.title if prof and prof.title else "") or _title(doc)
+        body = f"{doc.stats.get('body_font', '?')} {doc.stats.get('body_size', '?')}"
+        return blocks.classify(client, groups, pdf_doc, title, doc.stats.get("lang", "?"), body)
+
+    built = build(doc, pdf, revise=revise, classify=classify)
     book, stats = built.book, built.stats
     (job.dir / "build").mkdir(exist_ok=True)
     job.path("build", "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
@@ -247,6 +254,11 @@ def convert(
         msg = f"из модели: {', '.join(got) or 'ничего'}; ${prof.cost:.4f}"
         extra.append(checks.Check("профиль", st, msg, prof.rejected))
     extra.append(structure.check(srev))
+    if built.blocks is not None:
+        extra.append(blocks.check(built.blocks))
+        job.path("build", "blocks.json").write_text(
+            json.dumps(built.blocks.__dict__, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
     try:
         pr = proofread(book, built.hyphen_guesses, client, progress=stage("вычитка"))
         st = checks.WARN if pr.errors else checks.OK

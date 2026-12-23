@@ -25,7 +25,11 @@ def _samples(tmp_path: Path, book_pdf: Path) -> Path:
 def test_run_collects_numbers_and_outline(tmp_path, book_pdf):
     samples = _samples(tmp_path, book_pdf)
     (samples / "blocks").mkdir()
-    (samples / "blocks" / "synthetic-book.txt").write_text("?", encoding="utf-8")
+    (samples / "blocks" / "synthetic-book.txt").write_text(
+        "## эпиграф → <epigraph>\nстр. 1: «No such epigraph line here»\n"
+        "## листинг → обычный текст\nстр. 2: «Nothing to see here either»\n",
+        encoding="utf-8",
+    )
     pdfs = bench.find_pdfs([samples])
     assert [p.name for p in pdfs] == ["synthetic-book.pdf"]
     res = bench.run(pdfs, tmp_path / "work", llm=False, samples=samples, log=lambda _: None)
@@ -39,8 +43,9 @@ def test_run_collects_numbers_and_outline(tmp_path, book_pdf):
     assert row["outline_expected"] == 2
     assert row["outline_matched"] == 1
     assert row["outline_missing"] == ["No Such Heading"]
-    # эталон видов блоков: формат не задан — только отметка, что он есть
-    assert row["blocks"] == {"reference": "synthetic-book.txt", "scored": False}
+    blocks = row["blocks"]
+    assert blocks["reference"] == "synthetic-book.txt" and blocks["scored"]
+    assert blocks["examples"] == 1 and blocks["found"] == 0 and blocks["plain"] == 1
     assert "synthetic-book" in bench.table(res)
 
 

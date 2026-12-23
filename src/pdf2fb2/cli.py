@@ -32,6 +32,35 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("--work", type=Path, default=Path("work"))
     inspect.add_argument("--force", action="store_true", help="пересчитать, не брать из кэша")
     sub.add_parser("spend", help="расходы на модели по журналу")
+    bench = sub.add_parser(
+        "bench", help="регрессионный набор: прогнать образцы и сравнить с прошлым прогоном"
+    )
+    bench.add_argument(
+        "paths",
+        nargs="*",
+        type=Path,
+        help="PDF или папки (по умолчанию ~/books/samples; holdout — только явно)",
+    )
+    bench.add_argument(
+        "--work",
+        type=Path,
+        default=Path("~/books/bench-runs/work"),
+        help="папка заданий с кэшем этапов (общая для всех копий репозитория)",
+    )
+    bench.add_argument(
+        "--runs", type=Path, default=Path("~/books/bench-runs"), help="куда сохранять итоги"
+    )
+    bench.add_argument(
+        "--samples",
+        type=Path,
+        default=Path("~/books/samples"),
+        help="где искать эталоны (outlines/, blocks/)",
+    )
+    bench.add_argument("--no-llm", action="store_true", help="без моделей")
+    bench.add_argument("--force", action="store_true", help="пересчитать разведку и OCR")
+    bench.add_argument(
+        "--against", type=Path, help="итог, с которым сравнивать (по умолчанию — прошлый)"
+    )
     submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
     submit.add_argument("pdf", type=Path)
     submit.add_argument(
@@ -88,6 +117,40 @@ def main(argv: list[str] | None = None) -> int:
 
         c = Client()
         print(f"потрачено ${c.spent():.4f} из ${c.budget:.2f} (журнал {c.ledger})")
+        return 0
+    if args.command == "bench":
+        import json
+
+        from pdf2fb2 import bench as b
+
+        samples = args.samples.expanduser()
+        pdfs = b.find_pdfs(args.paths or [samples])
+        if not pdfs:
+            print("нет PDF", file=sys.stderr)
+            return 2
+
+        def log(msg: str) -> None:
+            print(msg, flush=True)
+
+        runs = args.runs.expanduser()
+        prev = args.against or b.previous(runs, llm=not args.no_llm)
+        result = b.run(
+            pdfs,
+            args.work.expanduser(),
+            llm=not args.no_llm,
+            samples=samples,
+            force=args.force,
+            log=log,
+        )
+        path = b.save(result, runs)
+        print()
+        print(b.table(result))
+        print()
+        if prev is not None:
+            print(b.diff(json.loads(prev.read_text(encoding="utf-8")), result))
+        else:
+            print("прошлого прогона нет — сравнивать не с чем")
+        print(f"\nитог: {path}")
         return 0
     if args.command == "submit":
         from pdf2fb2.client import submit as send

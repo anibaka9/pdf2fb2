@@ -18,6 +18,7 @@
 uv run pdf2fb2 convert книга.pdf -o книга.fb2   # локально; рядом — книга.report.md
 uv run pdf2fb2 submit  книга.pdf -o книга.fb2   # через сервис (--server или $PDF2FB2_URL)
 uv run pdf2fb2 spend                            # сколько потрачено на модели
+uv run pdf2fb2 bench                            # регрессионный набор (см. «Разработка»)
 ```
 
 `--no-llm` — без моделей: бесплатно, только правила и tesseract.
@@ -44,6 +45,16 @@ uv sync
 uv run pytest
 uv run ruff check src tests
 ```
+
+**Регрессионный набор.** `pdf2fb2 bench` прогоняет все PDF из `~/books/samples` обычным конвейером (кэш этапов — в `~/books/bench-runs/work`, ответы моделей — в общем кэше, поэтому повтор без правок почти бесплатный), собирает цифры отчётов (статусы проверок, покрытие, лишний текст, форма абзацев, структура, сноски, таблицы, рисунки, траты, время), сравнивает скелет книги с эталоном из `~/books/samples/outlines/` и печатает таблицу и разницу с прошлым прогоном в том же режиме: ↑ — стало лучше, ↓ — хуже. Итог — JSON в `~/books/bench-runs/<время>-<ревизия>.json`. Книги идут по одной: модель разметки сама занимает все ядра. Полный прогон долгий — в фоне с логом:
+
+```sh
+nohup uv run pdf2fb2 bench > ~/books/bench-runs/last.log 2>&1 &
+uv run pdf2fb2 bench --no-llm                   # без моделей, сравнивается с прошлым --no-llm
+uv run pdf2fb2 bench книга.pdf папка/ --against ~/books/bench-runs/<итог>.json
+```
+
+Невиденные наборы (`~/books/holdout*`) bench сам не берёт — только если передать путь явно.
 
 Для вызова моделей нужен ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key`; без ключа работает `--no-llm`. Модели по этапам и бюджет задаются в `src/pdf2fb2/config.toml`. Образцы PDF — в `~/books/samples` на сервере, не в git.
 

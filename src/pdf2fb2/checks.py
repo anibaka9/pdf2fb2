@@ -115,6 +115,8 @@ class Check:
     status: str
     summary: str
     details: list[str] = field(default_factory=list)
+    # те же цифры для машины (`pdf2fb2 bench`): в отчёт не выводятся
+    numbers: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -442,6 +444,7 @@ def check_coverage(
         status,
         f"{ratio:.2%} букв источника есть в книге; страниц ниже {PAGE_WARN:.0%}: {len(low)}",
         details,
+        {"coverage": round(ratio, 5), "low_pages": len(low), "worst_page": round(worst, 4)},
     )
     extra = [w for w, c in pool.items() if c > 0 for _ in range(c)]
     extra_letters = sum(len(w) for w in extra)
@@ -453,6 +456,7 @@ def check_coverage(
         WARN if eratio > EXTRA_WARN else OK,
         f"{eratio:.2%} букв книги нет в источнике",
         [f"«{w}» ×{c}" for w, c in top] if eratio > EXTRA_WARN else [],
+        {"extra": round(eratio, 5)},
     )
     return cov, ext, {"coverage": round(ratio, 5), "extra": round(eratio, 5)}
 
@@ -479,6 +483,11 @@ def check_structure(book: Book, structure: dict | None) -> tuple[Check, str]:
         parts.append(f"источник — {structure['why']}")
     details: list[str] = []
     status = OK
+    numbers: dict = {
+        "headings": len(got),
+        "depth": max((e.level for e in got), default=0),
+        "source": structure.get("source") or "",
+    }
     want = [tuple(x) for x in structure.get("expected") or []]
     if want:
         # заголовок из двух абзацев («Глава 1» / «Экскурс…») — это и две закладки подряд
@@ -488,6 +497,7 @@ def check_structure(book: Book, structure: dict | None) -> tuple[Check, str]:
             for t in ([e.title] + (e.title.split(" / ") if " / " in e.title else []))
         ]
         sc = compare(split, want)
+        numbers.update(expected=sc.expected, matched=sc.matched)
         parts.append(f"пунктов источника найдено {sc.matched}/{sc.expected}")
         details += [f"нет заголовка: «{t}»" for t in sc.missing]
         if sc.missing:
@@ -507,7 +517,9 @@ def check_structure(book: Book, structure: dict | None) -> tuple[Check, str]:
     details += [f"пустой раздел: «{e.title[:60]}» (стр. {e.page})" for e in empty]
     if (len(got) >= 5 and big) or len(odd) + len(empty) > max(2, 0.1 * len(got)):
         status = max(status, WARN, key=_RANK.__getitem__)
-    return Check("структура", status, "; ".join(parts), details), render(got, max_level=3, limit=60)
+    numbers.update(odd=len(odd), empty=len(empty))
+    check = Check("структура", status, "; ".join(parts), details, numbers)
+    return check, render(got, max_level=3, limit=60)
 
 
 def check_notes(book: Book) -> Check:
@@ -526,7 +538,14 @@ def check_notes(book: Book) -> Check:
     details += [f"повтор id сноски: {i}" for i in dup_ids]
     details += [f"пустая сноска: {i}" for i in empty]
     status = FAIL if dangling or dup_ids or empty else (WARN if orphan else OK)
-    return Check("сноски", status, f"сносок {len(ids)}, ссылок {len(refs)}", details)
+    numbers = {
+        "notes": len(ids),
+        "refs": len(refs),
+        "dangling": len(dangling),
+        "orphan": len(orphan),
+        "empty": len(empty),
+    }
+    return Check("сноски", status, f"сносок {len(ids)}, ссылок {len(refs)}", details, numbers)
 
 
 def check_headers(doc: Doc, book: Book) -> Check:
@@ -566,7 +585,8 @@ def check_shape(book: Book) -> Check:
         and not (i + 1 < len(ps) and ps[i + 1].kind == "formula")
     ]
     if len(paras) < 20:
-        return Check("форма абзацев", OK, f"абзацев для оценки мало ({len(paras)})")
+        short = f"абзацев для оценки мало ({len(paras)})"
+        return Check("форма абзацев", OK, short, [], {"paras": len(paras)})
     broken = [t for t in paras if t[-1].isalpha() or t[-1] in ",-("]
     hyph = [t for t in paras if re.search(r"[^\W\d_][-\u2010]$", t)]
     rb, rh = len(broken) / len(paras), len(hyph) / len(paras)
@@ -577,6 +597,7 @@ def check_shape(book: Book) -> Check:
         f"оборваны посреди предложения {rb:.0%}, кончаются переносом {rh:.1%}"
         f" (из {len(paras)} абзацев)",
         [f"…{t[-70:]}" for t in (hyph + broken)[:10]] if status != OK else [],
+        {"paras": len(paras), "broken": round(rb, 4), "hyphen": round(rh, 4)},
     )
 
 
@@ -640,5 +661,9 @@ def run(
     checks.append(check_format(fb2_path))
     status = max((c.status for c in checks), key=_RANK.__getitem__)
     metrics["lines"] = len(doc.lines)
+    metrics["pages"] = len(doc.pages)
     metrics["notes"] = len(book.notes)
+    kinds = Counter(p.kind for p in pieces(book))
+    for k in ("para", "subtitle", "table", "image", "formula", "cite", "epigraph", "poem"):
+        metrics[f"blocks_{k}"] = kinds.get(k, 0)
     return Report(status, checks, metrics, skeleton)

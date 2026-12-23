@@ -99,7 +99,9 @@ def test_review_prompt_and_report(book_pdf, tmp_path):
     assert c.numbers["kinds"] == {"подозрительно короткий раздел": 1}
     assert c.numbers["cost"] == 0.002
 
+    before = rep.status
     rep.add(c, rv.lines())
+    assert rep.status == before  # мнение модели на итог не влияет
     assert rep.checks[-1].name == "формат FB2"  # рецензент — перед форматом
     assert rep.status != checks.FAIL
     from pdf2fb2.bench import summarize
@@ -111,6 +113,9 @@ def test_review_prompt_and_report(book_pdf, tmp_path):
     assert "## Замечания рецензента" in md
     assert "- стр. 6 · **подозрительно короткий раздел** — глава 2 короче остальных" in md
     assert "Мнение модели" in md
+    head, section = md.split("## Замечания рецензента")
+    assert "**рецензент**" not in head  # не в общем списке проверок
+    assert "- 💬 **рецензент** — 1 замечаний" in section
 
 
 def test_review_model_error_is_warning(book_pdf):
@@ -146,4 +151,27 @@ def test_convert_without_llm_skips_review(book_pdf, tmp_path):
     rep = convert(book_pdf, tmp_path / "b.fb2", tmp_path / "work", llm=False)
     c = next(c for c in rep.checks if c.name == "рецензент")
     assert c.status == checks.OK and "пропущен" in c.summary
-    assert "Замечания рецензента" not in rep.markdown()
+    assert "💬 **рецензент** — пропущен: без моделей" in rep.markdown()
+
+
+def test_review_does_not_change_verdict():
+    """Решение человека 2026-12-23: итог книги — только проверки кода."""
+    ok = checks.Report(checks.OK, [checks.Check("формат FB2", checks.OK, "ok")])
+    ok.add(checks.Check("рецензент", checks.WARN, "7 замечаний"), ["стр. 1 · **прочее** — x"])
+    assert ok.status == checks.OK
+    assert ok.markdown().startswith("# Отчёт проверок: ✅")
+    bad = checks.Report(checks.OK, [checks.Check("формат FB2", checks.OK, "ok")])
+    bad.add(checks.Check("рецензент", checks.WARN, "не выполнен: boom"))
+    assert bad.status == checks.OK
+    warn = checks.Report(checks.WARN, [checks.Check("сноски", checks.WARN, "x")])
+    warn.add(checks.Check("рецензент", checks.OK, "0 замечаний"))
+    assert warn.status == checks.WARN
+
+
+def test_bench_diff_does_not_score_reviewer():
+    from pdf2fb2 import bench
+
+    old = {"books": [{"name": "a", "status": "ok", "checks": {"рецензент": "ok"}}]}
+    new = {"books": [{"name": "a", "status": "ok", "checks": {"рецензент": "warn"}}]}
+    d = bench.diff(old, new)
+    assert "· рецензент: ✅ → ⚠️" in d and "↓" not in d

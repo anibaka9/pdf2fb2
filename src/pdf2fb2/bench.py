@@ -18,6 +18,8 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
+from pdf2fb2.checks import ADVISORY
+
 SAMPLES = Path("~/books/samples").expanduser()
 RUNS = Path("~/books/bench-runs").expanduser()
 
@@ -344,6 +346,9 @@ def diff(old: dict, new: dict) -> str:
                 continue
             if a is None or z is None:
                 changes.append(f"· {name}: {MARK.get(a, a)} → {MARK.get(z, z)}")
+                continue
+            if name in ADVISORY:  # мнение модели: показываем, не оцениваем
+                changes.append(f"· {name}: {MARK[a]} → {MARK[z]}")
                 continue
             s = RANK[z] < RANK[a]
             totals[0 if s else 1] += 1

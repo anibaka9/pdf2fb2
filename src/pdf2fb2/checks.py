@@ -717,6 +717,7 @@ HEADER_REPEAT = 5  # один и тот же колонтитул столько
 
 BROKEN_WARN = 0.15  # доля абзацев, оборванных посреди предложения
 HYPHEN_WARN = 0.01  # доля абзацев, кончающихся неубранным переносом
+INNER_MIN = 20  # абзацев врезок и концов стихов меньше — доля обрывов случайна
 
 
 _PAGE_MARK = re.compile(r"\[\s*[0-9ivxlcdm]{1,5}\s*\]$", re.I)  # «…young ladies of [241]»
@@ -775,7 +776,7 @@ def check_shape(book: Book) -> Check:
     broken = [p for p in paras if _broken(p, nxt[id(p)])]
     hyph = [p for p in paras if re.search(r"[^\W\d_][-\u2010]$", p.text.strip())]
     rb, rh = len(broken) / len(paras), len(hyph) / len(paras)
-    inner_bad = len(inner) >= 10 and ri > BROKEN_WARN
+    inner_bad = len(inner) >= INNER_MIN and ri > BROKEN_WARN
     status = WARN if rb > BROKEN_WARN or rh > HYPHEN_WARN or inner_bad else OK
     short = (
         f"оборваны посреди предложения {rb:.0%}, кончаются переносом {rh:.1%}"

@@ -169,11 +169,11 @@ def test_shape_counts_page_marks_and_sup_marks():
 
 
 def test_shape_reports_cite_paragraphs_separately():
-    cites = ["the struggles of the urban poor and the growing anger among the"] * 8 + [FULL] * 4
+    cites = ["the struggles of the urban poor and the growing anger among the"] * 16 + [FULL] * 8
     c = checks.check_shape(_shape_book([FULL] * 25, cites))
     assert c.numbers["broken"] == 0
     # первый абзац врезки — шапка, он не считается
-    assert c.numbers["inner"] == 11 and c.numbers["broken_inner"] > 0.6
+    assert c.numbers["inner"] == 23 and c.numbers["broken_inner"] > 0.6
     assert c.status == checks.WARN and "во врезках" in c.summary
 
 

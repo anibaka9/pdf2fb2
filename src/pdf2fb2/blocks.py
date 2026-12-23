@@ -46,6 +46,7 @@ ROLES = {
     "обычный текст": "без изменений",
 }
 MAX_GROUPS = 24
+MANY_NOTES = 20  # «заметок на полях» больше — это рубрики
 MIN_LINES = 3  # группа меньше (всего строк) — одиночка: её ловит рецензент, не этап 17
 SAMPLE_CHARS = 350
 
@@ -602,6 +603,15 @@ def roles_from(data: dict, groups: list[Group], res: Result) -> None:
         if why:
             res.rejected.append(f"{g.key}: «{role}» отклонена — {why}; оставлен текстом")
             role = "обычный текст"
+        elif role == "заметка на полях" and len(g.blocks) >= MANY_NOTES:
+            # заметка на полях — редкое примечание; сотни блоков на полях против абзацев —
+            # рубрики-пересказы (Golden Bough, Dent): от прогона к прогону модель называет
+            # их то так, то так, а код держится одного
+            res.rejected.append(
+                f"{g.key}: «заметка на полях» → «рубрика на полях»: блоков {len(g.blocks)},"
+                f" заметки так часто не бывают"
+            )
+            role = "рубрика на полях"
         g.role, g.why = role, str(x.get("why") or "").strip()
         res.roles[g.key] = f"{role} — {'; '.join(g.features[:2])}, блоков {len(g.blocks)}"
 

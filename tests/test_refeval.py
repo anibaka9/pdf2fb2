@@ -254,3 +254,9 @@ def test_bibliography_marker_and_stacked_headings():
     assert refeval.has_biblio(g)
     _, _, heads = refeval.gold_side(g)
     assert heads == [(2, "CHAPTER I / FED UP"), (2, "Introduction"), (3, "First subsection")]
+
+
+def test_notes_f1_zero_when_book_has_no_notes():
+    gnotes = [{"tokens": ["сноска", "текст"], "anchor": 0}]
+    out = refeval.note_metrics(gnotes, [], [(0, 0)])
+    assert out["notes_f1"] == 0.0 and out["notes_recall"] == 0.0

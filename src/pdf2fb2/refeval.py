@@ -378,6 +378,9 @@ def note_metrics(gnotes: list[dict], bnotes: list[dict], pairs) -> dict:
         text_ok += 1
     r = anchored / len(gnotes) if gnotes else None
     p = anchored / len(bnotes) if bnotes else None
+    # в книге сносок нет совсем, а в эталоне есть — это ноль, а не «не оценивается»
+    # (синтетика: метки — старинные цифры, ни одна сноска не распознана)
+    f1 = 0.0 if gnotes and not bnotes else _f1(p, r)
     return {
         "notes_gold": len(gnotes),
         "notes_book": len(bnotes),
@@ -385,7 +388,7 @@ def note_metrics(gnotes: list[dict], bnotes: list[dict], pairs) -> dict:
         "notes_anchored": anchored,
         "notes_recall": None if r is None else round(r, 4),
         "notes_precision": None if p is None else round(p, 4),
-        "notes_f1": None if _f1(p, r) is None else round(_f1(p, r), 4),
+        "notes_f1": None if f1 is None else round(f1, 4),
     }
 
 

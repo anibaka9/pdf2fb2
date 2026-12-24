@@ -69,6 +69,8 @@ seen = [
   { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "992 символа U+F6xx вместо цифр" },
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "203 куска скобок" },
   { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5", note = "слой IA" },
+  { book = "syn-ru-oldstyle-1", pages = "*", record = "2026-12-24 синтетика", note = "шрифт со старинными цифрами U+F630…: «символы» ⚠️ видит; цифры в книге — квадратики, в том числе в таблицах и номерах §" },
+  { book = "syn-en-oldstyle", pages = "*", record = "2026-12-24 синтетика", note = "то же, U+F730…" },
 ]
 
 [[defect]]
@@ -98,6 +100,9 @@ seen = [
   { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "метки «[N]»" },
   { book = "arxiv-1502.03167-batchnorm", pages = "1", record = "2026-12-24 проверка на holdout5", note = "ID arXiv с поля" },
   { book = "gut-30155-einstein-relativity", pages = "51-56", record = "2026-12-24 проверка на holdout5", note = "лицензия в гл. 32" },
+  { book = "syn-en-labels", pages = "3-8", record = "2026-12-24 синтетика", note = "метки страниц оригинала «[N]» на поле — в тексте: «[19]» внутри абзаца, «[20]» отдельным абзацем; «колонтитулы» ✅" },
+  { book = "syn-ru-mixed", pages = "3-9", record = "2026-12-24 синтетика", note = "то же, 6 из 6" },
+  { book = "syn-ru-margins-1", pages = "1", record = "2026-12-24 синтетика", note = "адрес внизу страницы остался на титуле (на остальных выброшен); «колонтитулы» ✅ «осталось 1»" },
 ]
 
 [[defect]]
@@ -124,6 +129,7 @@ seen = [
   { book = "gut-39746-berkeley-works-1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "пометы на полях" },
   { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "строки врезок" },
   { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "тексты сносок" },
+  { book = "syn-en-labels", pages = "4-8", record = "2026-12-24 синтетика", note = "абзац оборван на метке страницы на поле; «форма абзацев» ✅" },
 ]
 
 [[defect]]
@@ -255,6 +261,7 @@ measured = { recall = 0.5, own = 0.5, masked = 0, runs = 18, by = "S5 9/18", dat
 judge = { status = "insufficient", note = "мутации 4/4; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "×3" },
+  { book = "syn-ru-margins-1", pages = "4", record = "2026-12-24 синтетика", note = "вторая строка названия главы — subtitle; «структура» ✅; так же в 8 из 16 синтетических книг" },
 ]
 
 [[defect]]
@@ -303,6 +310,9 @@ seen = [
   { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "177 меток, 0 сносок" },
   { book = "gut-39746-berkeley-works-1", pages = "109", record = "2026-12-23 проверка на holdout4" },
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "метки после точки" },
+  { book = "syn-ru-oldstyle-1", pages = "*", record = "2026-12-24 синтетика", note = "метки сносок — старинные цифры в символах частного использования: ни одна из 11 сносок не распознана, тексты сносок — абзацами в главе; «сноски» ✅ 0/0" },
+  { book = "syn-en-oldstyle", pages = "*", record = "2026-12-24 синтетика", note = "то же, 8 из 8" },
+  { book = "syn-ru-scan-do-1", pages = "*", record = "2026-12-24 синтетика", note = "скан с чужим слоем: сноски не распознаны (9 из 9), «сноски» ✅ 0/0" },
 ]
 
 [[defect]]
@@ -315,6 +325,7 @@ measured = { recall = 0.25, own = 0.25, masked = 3, runs = 12, by = "N2 3/12", d
 seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "NOTES по главам" },
   { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«¹⁾», Notes по главам" },
+  { book = "syn-ru-oldstyle-2", pages = "*", record = "2026-12-24 синтетика", note = "метки концевых примечаний — старинные цифры: 7 из 7 не связаны, «сноски» ✅" },
 ]
 
 [[defect]]
@@ -326,6 +337,19 @@ caught = []
 judge = { status = "insufficient", note = "утверждение 1/1; точность 1.0 (n=1)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-39273-european-morals-1", pages = "44-46", record = "2026-12-24 справочный набор", note = "≈10% слов книги — тексты сносок в главе; отчёт: сноски 696/696 ✅" },
+  { book = "syn-en-margins-1", pages = "3, 6, 8", record = "2026-12-24 синтетика", note = "продолжение длинной сноски на следующей странице — в основном тексте (13% слов книги лишние по эталону), «сноски» ✅" },
+  { book = "syn-ru-margins-3", pages = "5", record = "2026-12-24 синтетика", note = "то же" },
+]
+
+[[defect]]
+id = "N4"
+name = "текст сноски разбит на строки"
+description = "Текст сноски или концевого примечания в FB2 — по абзацу на строку PDF: фраза примечания рвётся. «Форма абзацев» сносок не считает."
+weight = "minor"
+caught = []
+seen = [
+  { book = "syn-ru-twocol", pages = "3-7", record = "2026-12-24 синтетика", note = "примечания в конце главы в две колонки: 5 из 11 разбиты построчно; связаны верно, «сноски» ✅" },
+  { book = "syn-en-twocol", pages = "4", record = "2026-12-24 синтетика", note = "2 из 7" },
 ]
 
 [[defect]]
@@ -377,6 +401,7 @@ caught = [{ by = "self", check = "виды блоков", note = "блок по�
 seen = [
   { book = "gut-39746-berkeley-works-1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true },
   { book = "gut-41572-golden-bough-4", pages = "*", record = "2026-12-24 исправления по проверке на holdout4", fixed = true },
+  { book = "syn-ru-margins-1", pages = "3, 6", record = "2026-12-24 синтетика", note = "рубрика и редкая заметка на полях слиты в один абзац перед абзацем текста, заметка разрезана на два абзаца (без моделей)" },
 ]
 
 [[defect]]
@@ -403,6 +428,7 @@ judge = { status = "insufficient", note = "мутации 3/4 строго, 4/4 
 seen = [
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "табл. 3.1" },
   { book = "arxiv-1502.03167-batchnorm", pages = "7-8", record = "2026-12-24 проверка на holdout5", note = "рис. 4–5" },
+  { book = "syn-en-twocol", pages = "2", record = "2026-12-24 синтетика", note = "таблица без линеек в колонке: найдена одна из двух, названия строк ушли в абзац текста" },
 ]
 
 [[defect]]
@@ -459,6 +485,8 @@ seen = [
   { book = "ws-istochniki-malorossii-1859-p244-259", pages = "*", record = "2026-12-24 справочный набор", note = "слой FineReader по дореформенному тексту: 25% слов эталона нет" },
   { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5" },
   { book = "ia-kapitanskaya-dochka-scan", pages = "*", record = "2026-12-24 свидетели в отчёт", note = "слой IA: строки потеряны, слова слиты; нашёл свидетель" },
+  { book = "syn-ru-scan-3", pages = "*", record = "2026-12-24 синтетика", note = "слой tesseract с английским языком на русском тексте: 99% слов — латиница; отчёт ⚠️ (сверка с картинкой), как у мягкого слоя; «распознавание» ✅" },
+  { book = "syn-ru-scan-do-2", pages = "*", record = "2026-12-24 синтетика", note = "искусственный слой IA по дореформенному тексту (20% букв): 38% слов эталона нет; отчёт ⚠️" },
 ]
 
 [[defect]]

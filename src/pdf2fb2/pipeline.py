@@ -275,9 +275,11 @@ def convert(
     force: bool = False,
     llm: bool = True,
     progress: Progress | None = None,
+    pages: Path | None = None,
 ) -> checks.Report:
     """PDF -> FB2 + отчёт проверок (`<output>.report.md` рядом и в папке задания).
-    `progress` получает этап и счёт по страницам или вызовам модели."""
+    `progress` получает этап и счёт по страницам или вызовам модели; `pages` — куда записать
+    карту «элемент FB2 → места в PDF» для просмотра книги рядом с PDF (`pdfview`)."""
 
     def stage(name: str):
         if progress is None:
@@ -324,7 +326,7 @@ def convert(
     extra += asm.checks
     stage("проверки")
     output.parent.mkdir(parents=True, exist_ok=True)
-    write(book, output)
+    write(book, output, (doc, pages) if pages else None)
     rules_check = asm.rules_check()
 
     def run_checks() -> checks.Report:
@@ -346,12 +348,12 @@ def convert(
     fix = _repair(job, doc, book, pdf, client, built, rv_notes, stage)
     if fix.changed:
         # книга изменилась: FB2 и проверки кода — заново; рецензент видел книгу до переделки
-        write(book, output)
+        write(book, output, (doc, pages) if pages else None)
         after = run_checks()
         why = _worse(report, after)
         if why:  # полнота пострадала — все переделки назад
             fix.undo(f"откат всех переделок: {why}")
-            write(book, output)
+            write(book, output, (doc, pages) if pages else None)
         else:
             report = after
             rv_check.summary += "; смотрел книгу до переделки"

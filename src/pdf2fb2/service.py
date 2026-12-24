@@ -6,13 +6,15 @@
 Данные (`--data`, в контейнере `/data`):
     jobs/<id>.json       задание: имя, статус, этап и прогресс, итог проверок, ошибка
     inbox/<id>.pdf       загруженный PDF
-    books/<id>.fb2       результат, рядом <id>.report.md
-    books/<id>.read/     HTML для чтения в браузере и картинки (делается при первом просмотре)
+    books/<id>.fb2       результат, рядом <id>.report.md и <id>.pages.json (места в PDF)
+    books/<id>.read/     HTML для чтения в браузере и картинки (делается при первом просмотре),
+                         pdf/ — картинки страниц PDF для просмотра рядом (по запросу)
     work/                кэш этапов конвейера
 """
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import html
 import json
@@ -112,8 +114,24 @@ class Store:
                 and json.loads(ids.read_text("utf-8")).get("version") == reader.VERSION
             )
             if not fresh:
-                reader.render(fb2, out)
+                reader.render(fb2, out, self.pages(job_id))
         return out
+
+    def pages(self, job_id: str) -> dict | None:
+        """Места элементов в PDF для просмотра рядом; у книг, собранных до карты, — только
+        размеры страниц (листание по якорям страниц). None — PDF не сохранился."""
+        from pdf2fb2 import pdfview
+
+        m = self.path("books", job_id, ".pages.json")
+        if m.exists():
+            return json.loads(m.read_text("utf-8"))
+        pdf = self.path("inbox", job_id, ".pdf")
+        if not pdf.exists():
+            return None
+        try:
+            return {"pages": pdfview.page_sizes(pdf)}
+        except Exception:  # noqa: BLE001 — без PDF рядом книга всё равно читается
+            return None
 
     def all(self) -> list[JobInfo]:
         jobs = [
@@ -252,6 +270,7 @@ class Worker(threading.Thread):
                 work_root=self.store.root / "work",
                 llm=self.llm,
                 progress=Tracker(self.store, job.id),
+                pages=self.store.path("books", job.id, ".pages.json"),
             )
             title, authors = _fb2_meta(out)
             fields = {"report": report.status, "title": title, "authors": authors}
@@ -383,10 +402,20 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
 
         def _send(self, code: int, body: bytes | str, ctype: str, headers: dict | None = None):
             data = body.encode() if isinstance(body, str) else body
+            headers = dict(headers or {})
+            # Caddy не сжимает: страница книги — мегабайты HTML, карта мест в PDF — сотни КБ
+            if (
+                len(data) > 4096
+                and ctype.startswith(("text/", "application/json"))
+                and "gzip" in (self.headers.get("Accept-Encoding") or "")
+            ):
+                data = gzip.compress(data, 5)
+                headers["Content-Encoding"] = "gzip"
+                headers["Vary"] = "Accept-Encoding"
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
-            for k, v in (headers or {}).items():
+            for k, v in headers.items():
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
@@ -430,7 +459,9 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 rep = store.path("books", job.id, ".report.md").read_text("utf-8")
                 return self._send(200, rep, "text/plain; charset=utf-8")
             m = re.fullmatch(
-                r"/books/([0-9a-f]{16})/(read|report|report\.md|fb2|img/[\w.\-]+)", path
+                r"/books/([0-9a-f]{16})/(read|report|report\.md|fb2|pages\.json|img/[\w.\-]+"
+                r"|pdf/\d{1,5}/\d{1,4})",
+                path,
             )
             if m:
                 return self._book(m[1], m[2])
@@ -457,11 +488,35 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 md = store.path("books", job_id, ".report.md").read_text("utf-8")
                 page = reader.report_html(md, ids, job.title or job.name)
                 return self._send(200, page, "text/html; charset=utf-8")
+            if what == "pages.json":
+                pj = out / "pages.json"
+                if not pj.exists():
+                    return self._send(404, "нет PDF", "text/plain; charset=utf-8")
+                return self._send(200, pj.read_bytes(), "application/json")
+            if what.startswith("pdf/"):
+                return self._pdf_page(job_id, out, what)
             img = out / what  # img/<имя>: имя проверено регулярным выражением
             if not img.is_file() or img.name.startswith("."):
                 return self._send(404, "нет картинки", "text/plain; charset=utf-8")
             ctype = mimetypes.guess_type(img.name)[0] or "application/octet-stream"
             cache = {"Cache-Control": "max-age=86400"}
+            return self._send(200, img.read_bytes(), ctype, cache)
+
+        def _pdf_page(self, job_id: str, out: Path, what: str) -> None:
+            """Картинка страницы PDF: `pdf/<страница с единицы>/<ширина>`."""
+            from pdf2fb2 import pdfview
+
+            _, n, w = what.split("/")
+            pdf = store.path("inbox", job_id, ".pdf")
+            img = None
+            if pdf.exists() and int(n) >= 1:
+                width = pdfview.width_bucket(int(w))
+                img = pdfview.render_page(pdf, int(n) - 1, width, out / "pdf")
+            if img is None:
+                return self._send(404, "нет страницы", "text/plain; charset=utf-8")
+            ctype = "image/png" if img.suffix == ".png" else "image/jpeg"
+            # PDF задания не меняется: картинку можно не перезапрашивать
+            cache = {"Cache-Control": "max-age=31536000, immutable"}
             return self._send(200, img.read_bytes(), ctype, cache)
 
         def do_POST(self) -> None:  # noqa: N802

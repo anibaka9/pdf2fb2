@@ -613,14 +613,14 @@ def _ir_pages(base: Base, rng: random.Random, share: float) -> tuple[Doc, set[in
 def m_t3_pua(base: Base, rng: random.Random, share: float) -> Mutant:
     """T3: в текстовом слое доли страниц цифры — символы частного использования (U+F630…)."""
     doc, chosen = _ir_pages(base, rng, share)
-    sites, n = [], 0
+    sites = []
     for ln in doc.lines:
         if ln.page in chosen and ln.role == BODY and re.search(r"\d", ln.text):
             for s in ln.spans:
-                n += len(re.findall(r"\d", s.text))
                 s.text = re.sub(r"\d", lambda m: chr(PUA0 + int(m.group())), s.text)
             sites.append(Site("T3", ln.page + 1, f"цифры строки {ln.id}"))
-    exp = {"символы": {"bad": n}}
+    # не меньше символа на строку, если строка осталась текстом (в формуле-картинке — нет)
+    exp = {"символы": {"bad": len(sites)}}
     return _mutant(MUTS["T3-pua"], share, sites=sites, doc=doc, expect=exp)
 
 
@@ -723,8 +723,14 @@ def m_t5_unknown(base: Base, rng: random.Random, share: float) -> Mutant:
     return _mutant(MUTS["T5-unknown"], share, sites=sites, doc=doc, expect=exp)
 
 
+# доля испорченных слов чужого слоя: на настоящих слоях IA рабочего набора свидетель
+# «сверка с картинкой» насчитал 18–42% несовпавших слов на странице (Капитанская дочка,
+# Положение 1903; замер 2026-12-24); до замера было 10% — мягче любого настоящего
+D1_GARBLE = 0.25
+
+
 def m_d1(base: Base, rng: random.Random, share: float) -> Mutant:
-    """D1: взят чужой OCR-слой скана — в 10% слов буква заменена похожей, и строки
+    """D1: взят чужой OCR-слой скана — в четверти слов буква заменена похожей, и строки
     слоя не сложились в абзацы (у невидимого слоя IA каждая строка — свой блок): после
     сборки абзацы этих страниц — построчно."""
     doc, chosen = _ir_pages(base, rng, share)
@@ -732,7 +738,7 @@ def m_d1(base: Base, rng: random.Random, share: float) -> Mutant:
     for ln in doc.lines:
         if ln.page in chosen and ln.role == BODY:
             for s in ln.spans:
-                s.text, _ = _garble(s.text, rng, 0.10)
+                s.text, _ = _garble(s.text, rng, D1_GARBLE)
     for pno in sorted(chosen):
         sites.append(Site("D1", pno + 1, "чужой слой: буквы и строки"))
 

@@ -16,7 +16,9 @@ def test_catalog_is_valid():
     assert groups >= {"T", "P", "S", "N", "B", "F", "D", "M"}
     s = defects.summary(cat)
     assert sum(len(v) for v in s.values()) == len(cat)
-    assert "D1" in s["none"] and "T1" in s["invariant"]
+    assert "T4" in s["none"] and "T1" in s["invariant"]
+    # свидетели (этап 20, шаг 4): правда не от извлечения
+    assert {"T3", "D1", "P2"} <= set(s["witness"])
     # полнота, измеренная мутациями (этап 20, шаг 3)
     assert cat["T1"].measured and 0 <= cat["T1"].measured["recall"] <= 1
 

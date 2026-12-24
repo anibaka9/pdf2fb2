@@ -13,6 +13,8 @@
 #                 Веса — предложение Claude, их задаёт человек (чтение на читалке).
 #   caught      — кто ловит в рабочем отчёте сейчас; пустой список — никто:
 #                 by = "invariant" — инвариант, надёжно (происхождение, формат);
+#                 by = "witness"   — свидетель: правда не от извлечения (картинка страницы,
+#                                    все строки слоя, текст книги), но по выборке или порогу;
 #                 by = "self"      — самосверка с извлечением: слепа к ошибкам извлечения;
 #                 by = "reviewer"  — модель-рецензент, если страница попадёт в выборку;
 #                 check — имя проверки отчёта, note — оговорка.
@@ -31,8 +33,8 @@ id = "T1"
 name = "потерян текст"
 description = "Текст страницы PDF не попал в книгу: строка выброшена, ушла в рисунок или не извлечена."
 weight = "blocker"
-caught = [{ by = "invariant", check = "происхождение", note = "после извлечения; текст внутри рисунка не виден" }, { by = "self", check = "покрытие слов" }]
-measured = { recall = 0.519, own = 0.333, masked = 0, runs = 54, by = "T1 18/18; T1-rule 7/18; T1-figure 3/18", date = "2026-12-24", rev = "cf23202" }
+caught = [{ by = "invariant", check = "происхождение", note = "после извлечения; текст внутри рисунка не виден" }, { by = "witness", check = "сверка с картинкой", note = "рисунок со сплошным текстом, по выборке страниц" }, { by = "self", check = "покрытие слов" }]
+measured = { recall = 0.519, own = 0.333, masked = 0, runs = 54, by = "T1 18/18; T1-rule 7/18; T1-figure 3/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "51996537", pages = "", record = "2026-12-21 этап 6", fixed = true, note = "текст в рисунке" },
 ]
@@ -43,7 +45,7 @@ name = "текст, которого нет в PDF"
 description = "В книге слова, которых нет на странице: дописала модель, задвоил код."
 weight = "blocker"
 caught = [{ by = "self", check = "покрытие слов", note = "лишний текст" }]
-measured = { recall = 0.722, own = 0.667, masked = 0, runs = 36, by = "T2 18/18; T2-model 8/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.722, own = 0.667, masked = 0, runs = 36, by = "T2 18/18; T2-model 8/18", date = "2026-12-24", rev = "07d9150+" }
 seen = []
 
 [[defect]]
@@ -51,8 +53,8 @@ id = "T3"
 name = "неверные символы"
 description = "Символы не те, что напечатаны: старинные цифры в символах частного использования (квадратики), куски скобок формул, мусор чужого OCR-слоя."
 weight = "blocker"
-caught = []
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 36, by = "T3-pua 0/18; T3-ocr 0/18; T3-book (контроль) 13/18", date = "2026-12-24", rev = "cf23202" }
+caught = [{ by = "witness", check = "символы", note = "служебные символы, U+FFFD" }, { by = "witness", check = "сверка с картинкой", note = "плохой слой — по выборке страниц, массовый" }]
+measured = { recall = 0.583, own = 0.583, masked = 9, runs = 36, by = "T3-ocr 4/18; T3-book (контроль) 14/18; T3-pua 17/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "992 символа U+F6xx вместо цифр" },
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "203 куска скобок" },
@@ -65,7 +67,7 @@ name = "порядок чтения нарушен"
 description = "Колонки, врезки, подписи стоят не на своём месте в потоке текста."
 weight = "major"
 caught = []
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "T4 0/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "T4 0/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "arxiv-bert-2col", pages = "*", record = "2026-12-21 проверка на невиденных PDF", fixed = true },
   { book = "ru-gindikin-rasskazy", pages = "43-44", record = "2026-12-24 проверка на holdout5", note = "подпись портрета внутри фразы" },
@@ -76,8 +78,8 @@ id = "T5"
 name = "служебный текст в книге"
 description = "Колонтитулы, адреса, метки страниц оригинала, номера строк, поле arXiv, лицензия Gutenberg внутри последней главы."
 weight = "major"
-caught = [{ by = "self", check = "колонтитулы", note = "только тексты, которые извлечение хоть раз сочло колонтитулом" }]
-measured = { recall = 0.3, own = 0.233, masked = 3, runs = 30, by = "T5-unknown 2/18; T5-known 7/12", date = "2026-12-24", rev = "cf23202" }
+caught = [{ by = "witness", check = "колонтитулы без разметки", note = "повтор особняком у края ≥ 5% страниц" }, { by = "self", check = "колонтитулы", note = "только тексты, которые извлечение хоть раз сочло колонтитулом" }]
+measured = { recall = 0.433, own = 0.4, masked = 3, runs = 30, by = "T5-unknown 6/18; T5-known 7/12", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "адрес внизу ×166" },
   { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "×19–22, отчёт теперь видит" },
@@ -91,7 +93,7 @@ id = "T6"
 name = "диакритика разобрана"
 description = "Знак ударения или седиль стоит отдельным символом рядом с буквой (TeX): «G¨ulc¸ehre»."
 weight = "minor"
-caught = []
+caught = [{ by = "witness", check = "символы", note = "знак между буквами" }]
 seen = [
   { book = "arxiv-1502.03167-batchnorm", pages = "9-10", record = "2026-12-24 проверка на holdout5" },
 ]
@@ -102,7 +104,7 @@ name = "абзац оборван посреди фразы"
 description = "Фраза продолжается в следующем абзаце: разрыв на метке страницы, тексте сноски, строке врезки, помете на полях, переходе страницы."
 weight = "major"
 caught = [{ by = "self", check = "форма абзацев", note = "только абзацы ≥ 40 знаков" }]
-measured = { recall = 0.556, own = 0.556, masked = 3, runs = 18, by = "P1 10/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.556, own = 0.556, masked = 3, runs = 18, by = "P1 10/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "≈38% на «[N]»" },
   { book = "gut-39746-berkeley-works-1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "пометы на полях" },
@@ -115,8 +117,8 @@ id = "P2"
 name = "обрывки"
 description = "Слово или строка — отдельный абзац; массово — книгу нельзя читать."
 weight = "blocker"
-caught = []
-measured = { recall = 0.889, own = 0.889, masked = 3, runs = 18, by = "P2 16/18", date = "2026-12-24", rev = "cf23202" }
+caught = [{ by = "witness", check = "обрывки", note = "короткие куски и строки-абзацы, массово" }, { by = "self", check = "форма абзацев", note = "только абзацы ≥ 40 знаков" }]
+measured = { recall = 0.944, own = 0.944, masked = 4, runs = 18, by = "P2 17/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5", note = "11 тыс." },
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "1174 абзаца < 4 знаков" },
@@ -129,7 +131,7 @@ name = "чужой текст внутри абзаца"
 description = "В абзац вклеены подпись, текст сноски, помета на полях или следующий абзац."
 weight = "major"
 caught = []
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "P3 0/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "P3 0/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ru-gindikin-rasskazy", pages = "43-44", record = "2026-12-24 проверка на holdout5", note = "подпись портрета" },
   { book = "gut-41572-golden-bough-4", pages = "*", record = "2026-12-24 исправления по проверке на holdout4", fixed = true, note = "сноска в абзаце" },
@@ -142,7 +144,7 @@ name = "ошибки переноса"
 description = "Перенос не склеен («Batch- Normalized») или склеен неверно; повтор знака на переносе формулы."
 weight = "minor"
 caught = [{ by = "self", check = "форма абзацев", note = "только дефис в конце абзаца" }]
-measured = { recall = 0.167, own = 0.0, masked = 0, runs = 18, by = "P4 3/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.167, own = 0.0, masked = 0, runs = 18, by = "P4 3/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "arxiv-1502.03167-batchnorm", pages = "*", record = "2026-12-24 проверка на holdout5", note = "в заголовках" },
   { book = "ru-gindikin-rasskazy", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«= =»" },
@@ -164,7 +166,7 @@ name = "нет нужного заголовка"
 description = "Заголовок главы или раздела не стал заголовком (часто — двухстрочный: номер и название разными строками)."
 weight = "major"
 caught = [{ by = "self", check = "структура", note = "только пункты выбранного источника" }, { by = "reviewer" }]
-measured = { recall = 0.833, own = 0.833, masked = 1, runs = 18, by = "S1 15/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.833, own = 0.833, masked = 1, runs = 18, by = "S1 15/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "51996537", pages = "*", record = "2026-12-22 структура книги", fixed = true, note = "гл. 5" },
   { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "§ 3–6" },
@@ -179,7 +181,7 @@ name = "ложный заголовок"
 description = "Подпись, формула, автор статьи, декоративная строка или подпись оси стали заголовком."
 weight = "minor"
 caught = [{ by = "reviewer" }]
-measured = { recall = 0.111, own = 0.111, masked = 0, runs = 18, by = "S2 2/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.111, own = 0.111, masked = 0, runs = 18, by = "S2 2/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«n = 5»" },
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "декоративная строка" },
@@ -193,7 +195,7 @@ name = "неверная вложенность или уровень"
 description = "Часть вложена в главу, приложения — в последнюю главу, список литературы — подраздел заключения."
 weight = "minor"
 caught = [{ by = "reviewer" }]
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "S3 0/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "S3 0/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "PART II в гл. 17" },
   { book = "arxiv-1502.03167-batchnorm", pages = "8-11", record = "2026-12-24 проверка на holdout5", note = "References в Conclusion" },
@@ -205,7 +207,7 @@ name = "заголовок не на своём месте"
 description = "Текст заголовка верный, но он стоит не там, где в книге: на строке оглавления, в конце предыдущей главы."
 weight = "major"
 caught = [{ by = "reviewer" }]
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "S4 0/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "S4 0/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ru-uspensky-trudy-kn1", pages = "12-17", record = "2026-12-23 проверка на holdout4", note = "I–IV на строках оглавления" },
   { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", note = "вступление главы — в конце предыдущей" },
@@ -217,7 +219,7 @@ name = "заголовок обрезан"
 description = "Двухстрочный заголовок: заголовком стала первая строка, вторая — абзацем."
 weight = "minor"
 caught = [{ by = "reviewer" }]
-measured = { recall = 0.5, own = 0.5, masked = 0, runs = 18, by = "S5 9/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.5, own = 0.5, masked = 0, runs = 18, by = "S5 9/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "×3" },
 ]
@@ -250,7 +252,7 @@ name = "сноски не распознаны"
 description = "Метки остались цифрами в тексте, тексты сносок — абзацами посреди главы."
 weight = "major"
 caught = [{ by = "self", check = "сноски", note = "надстрочные без ссылки; метка после пунктуации и «¹⁾» не считаются" }]
-measured = { recall = 0.333, own = 0.333, masked = 4, runs = 12, by = "N1 4/12", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.333, own = 0.333, masked = 4, runs = 12, by = "N1 4/12", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "177 меток, 0 сносок" },
   { book = "gut-39746-berkeley-works-1", pages = "109", record = "2026-12-23 проверка на holdout4" },
@@ -263,7 +265,7 @@ name = "концевые примечания не связаны"
 description = "Раздел примечаний в конце главы или книги — обычные абзацы, ссылок из текста нет."
 weight = "major"
 caught = []
-measured = { recall = 0.25, own = 0.25, masked = 3, runs = 12, by = "N2 3/12", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.25, own = 0.25, masked = 3, runs = 12, by = "N2 3/12", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "NOTES по главам" },
   { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«¹⁾», Notes по главам" },
@@ -275,7 +277,7 @@ name = "ложный вид блока"
 description = "Обычный текст стал врезкой, стихами, письмом, эпиграфом."
 weight = "minor"
 caught = [{ by = "self", check = "виды блоков", note = "частично" }]
-measured = { recall = 0.333, own = 0.0, masked = 0, runs = 18, by = "B1 6/18", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.333, own = 0.0, masked = 0, runs = 18, by = "B1 6/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "~110 ложных врезок" },
   { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "ложные стихи и письма" },
@@ -322,8 +324,8 @@ id = "F1"
 name = "рисунок потерян, подписи стали текстом"
 description = "Векторный график или схема не попали в книгу, подписи осей и узлов — абзацы или заголовки."
 weight = "major"
-caught = [{ by = "reviewer" }]
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 33, by = "F1 0/15; F1-raster 0/18", date = "2026-12-24", rev = "cf23202" }
+caught = [{ by = "witness", check = "обрывки", note = "только массово: подписи — короткие абзацы" }, { by = "reviewer" }]
+measured = { recall = 0.03, own = 0.03, masked = 0, runs = 33, by = "F1 1/15; F1-raster 0/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "850 абзацев чисел" },
   { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "«Chain Chain»" },
@@ -335,7 +337,7 @@ name = "таблица стала абзацами"
 description = "Таблица без линеек — строка чисел или абзац на ячейку."
 weight = "major"
 caught = [{ by = "reviewer" }]
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 15, by = "F2 0/15", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.0, own = 0.0, masked = 0, runs = 15, by = "F2 0/15", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "табл. 3.1" },
   { book = "arxiv-1502.03167-batchnorm", pages = "7-8", record = "2026-12-24 проверка на holdout5", note = "рис. 4–5" },
@@ -347,7 +349,7 @@ name = "таблица разорвана по рядам"
 description = "Ячейка разрезана на два ряда, слова и фразы рвутся между рядами."
 weight = "major"
 caught = [{ by = "self", check = "переделка", note = "разрывы ячеек" }, { by = "reviewer" }]
-measured = { recall = 0.0, own = 0.0, masked = 0, runs = 15, by = "F3 0/15", date = "2026-12-24", rev = "cf23202" }
+measured = { recall = 0.0, own = 0.0, masked = 0, runs = 15, by = "F3 0/15", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "51996537", pages = "111", record = "2026-12-23 этап 19", note = "переделка" },
   { book = "Brayant_Kompyuternye-sistemy-arhitektura-i-programmirovanie.684264", pages = "*", record = "2026-12-23 этап 19" },
@@ -389,10 +391,11 @@ id = "D1"
 name = "скан не распознан своим OCR"
 description = "Взят чужой текстовый слой скана (невидимый OCR IA): текст с ошибками, строки и слова — абзацы."
 weight = "blocker"
-caught = []
-measured = { recall = 0.778, own = 0.0, masked = 0, runs = 18, by = "D1 14/18", date = "2026-12-24", rev = "cf23202" }
+caught = [{ by = "witness", check = "сверка с картинкой", note = "по выборке страниц" }, { by = "witness", check = "обрывки", note = "строки абзацами" }]
+measured = { recall = 0.778, own = 0.222, masked = 0, runs = 18, by = "D1 14/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
   { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5" },
+  { book = "ia-kapitanskaya-dochka-scan", pages = "*", record = "2026-12-24 свидетели в отчёт", note = "слой IA: строки потеряны, слова слиты; нашёл свидетель" },
 ]
 
 [[defect]]

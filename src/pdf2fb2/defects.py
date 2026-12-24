@@ -14,7 +14,7 @@ from pathlib import Path
 CATALOG = Path(__file__).resolve().parents[2] / "evals" / "defects.toml"
 
 WEIGHTS = ("blocker", "major", "minor")
-CATCHERS = ("invariant", "self", "reviewer")
+CATCHERS = ("invariant", "witness", "self", "reviewer")
 ID = re.compile(r"^[A-Z]\d+$")
 
 
@@ -71,7 +71,7 @@ def load(path: Path = CATALOG) -> dict[str, Defect]:
 
 
 def summary(catalog: dict[str, Defect]) -> dict[str, list[str]]:
-    """Классы по тому, кто их ловит лучше всего: invariant > self > reviewer > none."""
+    """Классы по тому, кто их ловит лучше всего: invariant > witness > self > reviewer > none."""
     out: dict[str, list[str]] = {k: [] for k in (*CATCHERS, "none")}
     for d in catalog.values():
         kinds = {c["by"] for c in d.caught}

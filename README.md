@@ -76,3 +76,4 @@ uv run pdf2fb2 bench книга.pdf папка/ --against ~/books/bench-runs/<и
 - [`docs/architecture.md`](docs/architecture.md) — как устроено (по шаблону arc42): контекст, блоки, сценарии, где код и где модели, проверки, технический долг.
 - [`docs/decisions.md`](docs/decisions.md) — почему сделано так.
 - [`docs/plan.md`](docs/plan.md) — что сделано и что дальше.
+- [`docs/evals.md`](docs/evals.md) — как оценивать качество: при разработке и в отчёте, наборы книг, проверка самих оценщиков (предложение 2026-12-24).

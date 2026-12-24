@@ -36,6 +36,7 @@ weight = "blocker"
 caught = [{ by = "invariant", check = "происхождение", note = "после извлечения; текст внутри рисунка не виден" }, { by = "witness", check = "сверка с картинкой", note = "рисунок со сплошным текстом, по выборке страниц" }, { by = "self", check = "покрытие слов" }]
 measured = { recall = 0.519, own = 0.333, masked = 0, runs = 54, by = "T1 18/18; T1-rule 7/18; T1-figure 3/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
+  { book = "gut-19153-antient-mythology-1", pages = "*", record = "2026-12-24 справочный набор", note = "греческий напечатан, в слое его нет (шрифт без ToUnicode); покрытие 100% ✅" },
   { book = "51996537", pages = "", record = "2026-12-21 этап 6", fixed = true, note = "текст в рисунке" },
 ]
 
@@ -133,6 +134,7 @@ weight = "major"
 caught = []
 measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "P3 0/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
+  { book = "gut-39273-european-morals-1", pages = "45", record = "2026-12-24 справочный набор", note = "продолжение сноски вклеено в абзац (N3)" },
   { book = "ru-gindikin-rasskazy", pages = "43-44", record = "2026-12-24 проверка на holdout5", note = "подпись портрета" },
   { book = "gut-41572-golden-bough-4", pages = "*", record = "2026-12-24 исправления по проверке на holdout4", fixed = true, note = "сноска в абзаце" },
   { book = "ru-uspensky-trudy-kn1", pages = "149", record = "2026-12-23 проверка на holdout4", note = "цитата-документ склеена со следующим абзацем" },
@@ -146,6 +148,7 @@ weight = "minor"
 caught = [{ by = "self", check = "форма абзацев", note = "только дефис в конце абзаца" }]
 measured = { recall = 0.167, own = 0.0, masked = 0, runs = 18, by = "P4 3/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
+  { book = "ws-nizovoy-yazychniki-1922-p21-60", pages = "*", record = "2026-12-24 справочный набор", note = "перенос FineReader «¬» не склеен" },
   { book = "arxiv-1502.03167-batchnorm", pages = "*", record = "2026-12-24 проверка на holdout5", note = "в заголовках" },
   { book = "ru-gindikin-rasskazy", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«= =»" },
 ]
@@ -158,6 +161,16 @@ weight = "minor"
 caught = [{ by = "self", check = "форма абзацев", note = "видит как обрывы, без причины" }]
 seen = [
   { book = "ru-uspensky-trudy-kn1", pages = "17-140", record = "2026-12-24 исправления по проверке на holdout4" },
+]
+
+[[defect]]
+id = "P6"
+name = "абзац разрезан по предложениям"
+description = "Строка PDF разбита широким пробелом после точки (TeX без \\frenchspacing) на две «строки» извлечения; вторая начинается правее — сборка принимает её за новый абзац с отступом. Каждое предложение — свой абзац, все кончаются точкой, поэтому «форма абзацев» их оборванными не считает."
+weight = "major"
+caught = []
+seen = [
+  { book = "gut-36227-der-fremde", pages = "*", record = "2026-12-24 справочный набор", note = "≈700 лишних границ, отчёт: обрыв 1%" },
 ]
 
 [[defect]]
@@ -247,6 +260,16 @@ seen = [
 ]
 
 [[defect]]
+id = "S8"
+name = "заголовок не со страницы"
+description = "Текст заголовка взят из закладки и на странице не напечатан: «PG Boilerplate.», «Front Matter.», «Section I.» вместо «I.»."
+weight = "minor"
+caught = [{ by = "self", check = "структура", note = "видит странные заголовки, а не их происхождение" }]
+seen = [
+  { book = "gut-7825-archimedes-method", pages = "1-17", record = "2026-12-24 справочный набор" },
+]
+
+[[defect]]
 id = "N1"
 name = "сноски не распознаны"
 description = "Метки остались цифрами в тексте, тексты сносок — абзацами посреди главы."
@@ -254,6 +277,7 @@ weight = "major"
 caught = [{ by = "self", check = "сноски", note = "надстрочные без ссылки; метка после пунктуации и «¹⁾» не считаются" }]
 measured = { recall = 0.333, own = 0.333, masked = 4, runs = 12, by = "N1 4/12", date = "2026-12-24", rev = "07d9150+" }
 seen = [
+  { book = "gut-39273-european-morals-1", pages = "45", record = "2026-12-24 справочный набор", note = "сноска без найденной метки — абзацем" },
   { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "177 меток, 0 сносок" },
   { book = "gut-39746-berkeley-works-1", pages = "109", record = "2026-12-23 проверка на holdout4" },
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "метки после точки" },
@@ -269,6 +293,16 @@ measured = { recall = 0.25, own = 0.25, masked = 3, runs = 12, by = "N2 3/12", d
 seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "NOTES по главам" },
   { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«¹⁾», Notes по главам" },
+]
+
+[[defect]]
+id = "N3"
+name = "продолжение сноски на следующей странице"
+description = "Сноска, перенесённая на следующую страницу: её продолжение (без метки) уходит в основной текст — вклеивается в абзац или стоит отдельным абзацем; сноски страницы, где метки не нашлись, — абзацами."
+weight = "major"
+caught = []
+seen = [
+  { book = "gut-39273-european-morals-1", pages = "44-46", record = "2026-12-24 справочный набор", note = "≈10% слов книги — тексты сносок в главе; отчёт: сноски 696/696 ✅" },
 ]
 
 [[defect]]
@@ -291,6 +325,7 @@ description = "Врезка, эпиграф, подпись эпиграфа, ц
 weight = "minor"
 caught = [{ by = "reviewer" }]
 seen = [
+  { book = "gut-25623-barbarians", pages = "2", record = "2026-12-24 справочный набор", note = "стихи-посвящение: строки склеены попарно" },
   { book = "gut-55225-victor-serenus", pages = "*", record = "2026-12-23 образцы для этапа 17", note = "письма" },
   { book = "ru-gindikin-rasskazy", pages = "43", record = "2026-12-24 проверка на holdout5", note = "подпись эпиграфа" },
   { book = "arxiv-2303.12712-sparks-agi", pages = "6", record = "2026-12-23 проверка на holdout4", note = "рамка построчно" },
@@ -394,6 +429,7 @@ weight = "blocker"
 caught = [{ by = "witness", check = "сверка с картинкой", note = "по выборке страниц" }, { by = "witness", check = "обрывки", note = "строки абзацами" }]
 measured = { recall = 0.778, own = 0.222, masked = 0, runs = 18, by = "D1 14/18", date = "2026-12-24", rev = "07d9150+" }
 seen = [
+  { book = "ws-istochniki-malorossii-1859-p244-259", pages = "*", record = "2026-12-24 справочный набор", note = "слой FineReader по дореформенному тексту: 25% слов эталона нет" },
   { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5" },
   { book = "ia-kapitanskaya-dochka-scan", pages = "*", record = "2026-12-24 свидетели в отчёт", note = "слой IA: строки потеряны, слова слиты; нашёл свидетель" },
 ]

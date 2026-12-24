@@ -7,10 +7,11 @@ import json
 import threading
 from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from pdf2fb2 import checks
-from pdf2fb2.build import build
+from pdf2fb2.build import Built, build
 from pdf2fb2.extract import BODY, Doc, extract
 from pdf2fb2.fb2 import write
 from pdf2fb2.ocr import finish, ocr_doc, pages_to_ocr
@@ -206,6 +207,67 @@ def _worse(before: checks.Report, after: checks.Report) -> str:
     return ""
 
 
+@dataclass
+class Assembled:
+    """Книга после сборки и вычитки и проверки этих этапов (для отчёта)."""
+
+    built: Built
+    checks: list[checks.Check]
+    srev: object  # structure.Result
+
+    def rules_check(self) -> checks.Check:
+        rules = ", ".join(f"{k}: {v}" for k, v in sorted(self.built.stats.items()))
+        return checks.Check("правила сборки", checks.OK, rules)
+
+
+def assemble(doc: Doc, pdf: Path, client=None, prof=None, stage=None) -> Assembled:
+    """Сборка (с правкой заголовков и видами блоков), профиль и вычитка — то, что `convert`
+    делает между распознаванием и проверками. Без клиента — только правила (бесплатно);
+    так же собирает книгу `mutate` для мутационного тестирования проверок."""
+    from pdf2fb2 import blocks, structure
+    from pdf2fb2.build import _title
+    from pdf2fb2.llm import BudgetExceeded
+    from pdf2fb2.profile import apply_profile
+    from pdf2fb2.proofread import proofread
+
+    def mark(name: str):
+        return stage(name) if stage is not None else None
+
+    mark("сборка")
+    srev = structure.Result()
+    out: list[checks.Check] = []
+
+    def revise(doc, by_page, found, body_size) -> None:
+        nonlocal srev
+        title = (prof.title if prof and prof.title else "") or _title(doc)
+        srev = structure.revise(doc, by_page, found, body_size, client, title)
+
+    def classify(groups, pdf_doc):
+        title = (prof.title if prof and prof.title else "") or _title(doc)
+        body = f"{doc.stats.get('body_font', '?')} {doc.stats.get('body_size', '?')}"
+        return blocks.classify(client, groups, pdf_doc, title, doc.stats.get("lang", "?"), body)
+
+    built = build(doc, pdf, revise=revise, classify=classify)
+    book = built.book
+    if prof is not None:
+        apply_profile(book, prof)
+        got = [k for k in ("title", "authors", "year", "genre", "annotation") if getattr(prof, k)]
+        st = checks.WARN if prof.rejected else checks.OK
+        msg = f"из модели: {', '.join(got) or 'ничего'}; ${prof.cost:.4f}"
+        out.append(checks.Check("профиль", st, msg, prof.rejected))
+    out.append(structure.check(srev))
+    if built.blocks is not None:
+        out.append(blocks.check(built.blocks))
+    try:
+        pr = proofread(book, built.hyphen_guesses, client, progress=mark("вычитка"))
+        st = checks.WARN if pr.errors else checks.OK
+        summary = ", ".join(f"{k}: {v}" for k, v in sorted(pr.stats.items()))
+        out.append(checks.Check("вычитка", st, f"{summary}; ${pr.cost:.4f}", pr.errors))
+    except BudgetExceeded as e:
+        out.append(checks.Check("вычитка", checks.WARN, f"не выполнена: {e}"))
+    return Assembled(built, out, srev)
+
+
 def convert(
     pdf: Path,
     output: Path,
@@ -240,10 +302,6 @@ def convert(
             ocr_check.summary += f"; VLM не вызван: {e}"
             ocr_check.status = checks.WARN
         extra.append(ocr_check)
-    from pdf2fb2 import blocks, structure
-    from pdf2fb2.profile import apply_profile
-    from pdf2fb2.proofread import proofread
-
     # профиль — до сборки: название книги нужно и модели структуры
     prof = None
     if client:
@@ -252,54 +310,22 @@ def convert(
             prof = quick_profile(job, client, doc)
         except BudgetExceeded as e:
             extra.append(checks.Check("профиль", checks.WARN, f"не выполнен: {e}"))
-    stage("сборка")
-    srev = structure.Result()
-
-    def revise(doc, by_page, found, body_size) -> None:
-        nonlocal srev
-        from pdf2fb2.build import _title
-
-        title = (prof.title if prof and prof.title else "") or _title(doc)
-        srev = structure.revise(doc, by_page, found, body_size, client, title)
-
-    def classify(groups, pdf_doc):
-        from pdf2fb2.build import _title
-
-        title = (prof.title if prof and prof.title else "") or _title(doc)
-        body = f"{doc.stats.get('body_font', '?')} {doc.stats.get('body_size', '?')}"
-        return blocks.classify(client, groups, pdf_doc, title, doc.stats.get("lang", "?"), body)
-
-    built = build(doc, pdf, revise=revise, classify=classify)
-    book, stats = built.book, built.stats
+    asm = assemble(doc, pdf, client, prof, stage)
+    built, book, stats = asm.built, asm.built.book, asm.built.stats
     (job.dir / "build").mkdir(exist_ok=True)
     job.path("build", "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
     job.path("build", "structure.json").write_text(
-        json.dumps(srev.__dict__, ensure_ascii=False, indent=1), encoding="utf-8"
+        json.dumps(asm.srev.__dict__, ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    if prof is not None:
-        apply_profile(book, prof)
-        got = [k for k in ("title", "authors", "year", "genre", "annotation") if getattr(prof, k)]
-        st = checks.WARN if prof.rejected else checks.OK
-        msg = f"из модели: {', '.join(got) or 'ничего'}; ${prof.cost:.4f}"
-        extra.append(checks.Check("профиль", st, msg, prof.rejected))
-    extra.append(structure.check(srev))
     if built.blocks is not None:
-        extra.append(blocks.check(built.blocks))
         job.path("build", "blocks.json").write_text(
             json.dumps(built.blocks.__dict__, ensure_ascii=False, indent=1), encoding="utf-8"
         )
-    try:
-        pr = proofread(book, built.hyphen_guesses, client, progress=stage("вычитка"))
-        st = checks.WARN if pr.errors else checks.OK
-        summary = ", ".join(f"{k}: {v}" for k, v in sorted(pr.stats.items()))
-        extra.append(checks.Check("вычитка", st, f"{summary}; ${pr.cost:.4f}", pr.errors))
-    except BudgetExceeded as e:
-        extra.append(checks.Check("вычитка", checks.WARN, f"не выполнена: {e}"))
+    extra += asm.checks
     stage("проверки")
     output.parent.mkdir(parents=True, exist_ok=True)
     write(book, output)
-    rules = ", ".join(f"{k}: {v}" for k, v in sorted(stats.items()))
-    rules_check = checks.Check("правила сборки", checks.OK, rules)
+    rules_check = asm.rules_check()
 
     def run_checks() -> checks.Report:
         return checks.run(

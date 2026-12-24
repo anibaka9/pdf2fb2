@@ -26,6 +26,8 @@ class Defect:
     weight: str
     caught: list[dict] = field(default_factory=list)
     seen: list[dict] = field(default_factory=list)
+    # измеренная полнота отчёта по классу (мутации, `mutate.py`): recall, own, date, rev
+    measured: dict = field(default_factory=dict)
 
 
 class CatalogError(ValueError):
@@ -45,6 +47,7 @@ def load(path: Path = CATALOG) -> dict[str, Defect]:
                 weight=d["weight"],
                 caught=list(d.get("caught", [])),
                 seen=list(d.get("seen", [])),
+                measured=dict(d.get("measured", {})),
             )
         except KeyError as e:
             raise CatalogError(f"класс №{i}: нет поля {e}") from None
@@ -60,6 +63,9 @@ def load(path: Path = CATALOG) -> dict[str, Defect]:
         for s in item.seen:
             if not s.get("book") or not s.get("record"):
                 raise CatalogError(f"{item.id}: в «где встречался» нужны book и record")
+        m = item.measured
+        if m and not (m.get("date") and m.get("rev") and isinstance(m.get("recall"), float | int)):
+            raise CatalogError(f"{item.id}: в «измерено» нужны recall, date и rev")
         out[item.id] = item
     return out
 

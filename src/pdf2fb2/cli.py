@@ -69,6 +69,22 @@ def build_parser() -> argparse.ArgumentParser:
     asr.add_argument("fb2", type=Path)
     asr.add_argument("file", type=Path, help="файл утверждений")
     asr.add_argument("--all", action="store_true", help="показать и выполненные")
+    mut = sub.add_parser(
+        "mutate", help="мутации: насколько отчёт ловит каждый класс дефекта (docs/evals.md)"
+    )
+    mut.add_argument(
+        "paths", nargs="*", type=Path, help="PDF или папки (по умолчанию — 6 книг рабочего набора)"
+    )
+    mut.add_argument("--work", type=Path, default=Path("~/books/bench-runs/work"))
+    mut.add_argument("--runs", type=Path, default=Path("~/books/bench-runs/mutations"))
+    mut.add_argument("--only", help="мутации через запятую (P1,T5-known); по умолчанию все")
+    mut.add_argument("--shares", default="0.01,0.05,0.2", help="доли мест через запятую")
+    mut.add_argument("--save", type=Path, help="сохранить мутантов: FB2 и список дефектов")
+    mut.add_argument(
+        "--update-catalog",
+        action="store_true",
+        help="записать полноту по классам в evals/defects.toml (поле measured)",
+    )
     submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
     submit.add_argument("pdf", type=Path)
     submit.add_argument(
@@ -176,6 +192,37 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"         {r.detail}")
         print(f"выполнено {sum(r.ok for r in results)} из {len(results)}")
         return 1 if parsed.errors else 0
+    if args.command == "mutate":
+        from pdf2fb2 import bench as b
+        from pdf2fb2 import mutate as m
+
+        samples = Path("~/books/samples").expanduser()
+        paths = args.paths or [samples / f"{x}.pdf" for x in m.DEFAULT_BOOKS]
+        pdfs = b.find_pdfs(paths)
+        if not pdfs:
+            print("нет PDF", file=sys.stderr)
+            return 2
+        names = args.only.split(",") if args.only else None
+        unknown = [n for n in names or [] if n not in m.MUTS]
+        if unknown:
+            print(f"нет мутаций {unknown}; есть: {', '.join(m.MUTS)}", file=sys.stderr)
+            return 2
+        shares = tuple(float(x) for x in args.shares.split(","))
+        save = args.save.expanduser() if args.save else None
+        if save:
+            save.mkdir(parents=True, exist_ok=True)
+
+        def log(msg: str) -> None:
+            print(msg, flush=True)
+
+        result = m.run(pdfs, args.work.expanduser(), names, shares, save, log)
+        path = m.save_result(result, args.runs.expanduser())
+        print()
+        print(m.table(result["summary"], shares))
+        print(f"\nитог: {path}")
+        if args.update_catalog:
+            print(f"каталог: полнота записана для {m.update_catalog(result)} классов")
+        return 0
     if args.command == "submit":
         from pdf2fb2.client import submit as send
 

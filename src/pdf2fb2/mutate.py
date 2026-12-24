@@ -348,13 +348,6 @@ def _mutant(m: Mutation, share: float, **kw) -> Mutant:
     return Mutant(m.cls, m.name, m.level, share, **kw)
 
 
-def _ratio_expect(base: Base, check: str, key: str, n: int, denom_key: str) -> dict:
-    """Ожидаемый рост доли: n мест на знаменатель из исходного отчёта."""
-    c = next((c for c in base.report.checks if c.name == check), None)  # type: ignore[union-attr]
-    d = (c.numbers.get(denom_key) if c else 0) or 0
-    return {check: {key: n / d}} if d else {}
-
-
 # --- мутации: абзацы ---------------------------------------------------------------------------
 
 
@@ -369,7 +362,7 @@ def m_p1(base: Base, rng: random.Random, share: float) -> Mutant:
         repl[id(p)] = [a, b]
         sites.append(Site("P1", page_of(b.sources), f"после «…{plain(a.inlines)[-30:]}»"))
     replace_blocks(book, repl)
-    exp = _ratio_expect(base, "форма абзацев", "broken", len(sites), "paras")
+    exp = {"форма абзацев": {"broken_n": len(sites)}}
     return _mutant(MUTS["P1"], share, sites=sites, expect=exp, book=book)
 
 
@@ -378,7 +371,7 @@ def m_p2(base: Base, rng: random.Random, share: float) -> Mutant:
     book = copy.deepcopy(base.book)
     pages = sorted({page_of(p.sources) for p in body_paras(book) if len(p.sources) >= 2})
     sites, broken = fragment(book, _lines(base.doc), set(pick(rng, pages, share)), "P2")
-    exp = _ratio_expect(base, "форма абзацев", "broken", broken, "paras")
+    exp = {"форма абзацев": {"broken_n": broken}}
     return _mutant(MUTS["P2"], share, sites=sites, expect=exp, book=book)
 
 
@@ -1141,9 +1134,13 @@ MUTS: dict[str, Mutation] = {
 
 
 def _numbers(c: checks.Check) -> dict:
+    """Цифры проверки плюс счётчики, которые мутация меняет предсказуемо: доля оборванных
+    абзацев зависит и от знаменателя (обрывки добавляют абзацы), их число — нет."""
     n = dict(c.numbers)
     if "expected" in n and "matched" in n:
         n["missing"] = n["expected"] - n["matched"]
+    if "broken" in n and "paras" in n:
+        n["broken_n"] = round(n["broken"] * n["paras"])
     return n
 
 
@@ -1201,6 +1198,17 @@ def run_mutant(base: Base, m: Mutation, share: float, save: Path | None = None) 
         rep = report_for(base, base.doc, base.asm, mut.book, mut.dropped, fb2=fb2)
     verdict = judge(base.report, rep, mut.expect, m.own)  # type: ignore[arg-type]
     row.update(sites=len(mut.sites), **verdict, seconds=round(time.monotonic() - t0, 1))
+    row["expect"] = mut.expect
+    before = {c.name: c for c in base.report.checks}  # type: ignore[union-attr]
+    row["checks"] = {  # что изменилось: чтобы переоценить без повторного прогона
+        c.name: {
+            "base": [before[c.name].status, before[c.name].numbers],
+            "mut": [c.status, c.numbers],
+        }
+        for c in rep.checks
+        if c.name in before
+        and (c.status != before[c.name].status or c.numbers != before[c.name].numbers)
+    }
     row["places"] = [asdict(s) for s in mut.sites[:30]]
     if save is not None:
         meta = {
@@ -1263,11 +1271,15 @@ def summarize(books: list[dict]) -> dict:
                 continue
             k = r["mutation"]
             s = by_mut.setdefault(
-                k, {"cls": r["cls"], "runs": 0, "caught": 0, "own": 0, "by_share": {}, "checks": {}}
-            )
+                k,
+                {"cls": r["cls"], "runs": 0, "caught": 0, "own": 0, "masked": 0, "by_share": {},
+                 "checks": {}},
+            )  # fmt: skip
             s["runs"] += 1
             s["caught"] += r["caught"]
             s["own"] += r["own"]
+            # поймано только ростом цифры у проверки, которая и так была ⚠️/❌
+            s["masked"] += r["caught"] and all(x["how"] != "статус" for x in r["reacted"])
             sh = s["by_share"].setdefault(f"{r['share']:g}", [0, 0])
             sh[0] += r["caught"]
             sh[1] += 1
@@ -1275,8 +1287,8 @@ def summarize(books: list[dict]) -> dict:
                 s["checks"][x["check"]] = s["checks"].get(x["check"], 0) + 1
     by_cls: dict[str, dict] = {}
     for s in by_mut.values():
-        c = by_cls.setdefault(s["cls"], {"runs": 0, "caught": 0, "own": 0})
-        for f in ("runs", "caught", "own"):
+        c = by_cls.setdefault(s["cls"], {"runs": 0, "caught": 0, "own": 0, "masked": 0})
+        for f in ("runs", "caught", "own", "masked"):
             c[f] += s[f]
     for d in (*by_mut.values(), *by_cls.values()):
         d["recall"] = round(d["caught"] / d["runs"], 3) if d["runs"] else None
@@ -1288,8 +1300,8 @@ def table(summary: dict, shares: tuple[float, ...] = SHARES) -> str:
     """Итог по мутациям: доля пойманных на каждой интенсивности, кем."""
     head = " | ".join(f"{s:.0%}" for s in shares)
     out = [
-        f"| мутация | класс | {head} | полнота | своей проверкой | кто ловит |",
-        "|---|---|" + "---|" * len(shares) + "---|---|---|",
+        f"| мутация | класс | {head} | полнота | своей проверкой | на фоне ⚠️ | кто ловит |",
+        "|---|---|" + "---|" * len(shares) + "---|---|---|---|",
     ]
     for name, s in summary["mutations"].items():
         cells = []
@@ -1300,7 +1312,7 @@ def table(summary: dict, shares: tuple[float, ...] = SHARES) -> str:
         note = MUTS[name].note if name in MUTS else ""
         out.append(
             f"| {name} ({note}) | {s['cls']} | {' | '.join(cells)} | {s['recall']:.0%}"
-            f" | {s['recall_own']:.0%} | {who or '—'} |"
+            f" | {s['recall_own']:.0%} | {s['masked']} | {who or '—'} |"
         )
     return "\n".join(out)
 
@@ -1312,13 +1324,26 @@ def run(
     shares: tuple[float, ...] = SHARES,
     save: Path | None = None,
     log: Callable[[str], None] = print,
+    jobs: int = 1,
 ) -> dict:
+    """Книги по очереди или `jobs` процессов сразу (сборка однопоточная; память — до
+    нескольких ГБ на большую книгу)."""
     from pdf2fb2.bench import revision
 
-    books = []
-    for i, pdf in enumerate(pdfs, 1):
-        log(f"[{i}/{len(pdfs)}] {pdf.name}")
-        books.append(run_book(pdf, work, names, shares, save, log))
+    books: list[dict] = []
+    if jobs <= 1:
+        for i, pdf in enumerate(pdfs, 1):
+            log(f"[{i}/{len(pdfs)}] {pdf.name}")
+            books.append(run_book(pdf, work, names, shares, save, log))
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+
+        with ProcessPoolExecutor(jobs) as ex:
+            futs = [
+                ex.submit(run_book, pdf, work, names, shares, save, _Log(pdf.stem[:24]))
+                for pdf in pdfs
+            ]
+            books = [f.result() for f in futs]
     return {
         "time": datetime.now().isoformat(timespec="seconds"),
         "revision": revision(),
@@ -1326,6 +1351,16 @@ def run(
         "books": books,
         "summary": summarize(books),
     }
+
+
+class _Log:
+    """Журнал дочернего процесса: строки с именем книги."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __call__(self, msg: str) -> None:
+        print(f"[{self.name}] {msg.strip()}", flush=True)
 
 
 def save_result(result: dict, runs: Path = RUNS) -> Path:

@@ -122,7 +122,7 @@ def test_summary_and_table():
                 {"cls": "P1", "mutation": "P1", "share": 0.01, "caught": False, "own": False,
                  "reacted": []},
                 {"cls": "P1", "mutation": "P1", "share": 0.2, "caught": True, "own": True,
-                 "reacted": [{"check": "форма абзацев"}]},
+                 "reacted": [{"check": "форма абзацев", "how": "статус"}]},
                 {"cls": "P1", "mutation": "P1", "share": 0.05, "skipped": "нет"},
             ]
         }

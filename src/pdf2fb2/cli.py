@@ -80,6 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     mut.add_argument("--only", help="мутации через запятую (P1,T5-known); по умолчанию все")
     mut.add_argument("--shares", default="0.01,0.05,0.2", help="доли мест через запятую")
     mut.add_argument("--save", type=Path, help="сохранить мутантов: FB2 и список дефектов")
+    mut.add_argument("--jobs", type=int, default=1, help="книг одновременно (процессов)")
     mut.add_argument(
         "--update-catalog",
         action="store_true",
@@ -215,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         def log(msg: str) -> None:
             print(msg, flush=True)
 
-        result = m.run(pdfs, args.work.expanduser(), names, shares, save, log)
+        result = m.run(pdfs, args.work.expanduser(), names, shares, save, log, args.jobs)
         path = m.save_result(result, args.runs.expanduser())
         print()
         print(m.table(result["summary"], shares))

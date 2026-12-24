@@ -75,6 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rg.add_argument("names", nargs="*", help="книги из manifest.toml (по умолчанию все)")
     rg.add_argument("--root", type=Path, default=Path("~/books/reference"))
+    syn = sub.add_parser(
+        "synth", help="синтетический набор: PDF с эталоном по построению (docs/evals.md, разд. 11)"
+    )
+    syn.add_argument("names", nargs="*", help="рецепты (synth.RECIPES; по умолчанию все)")
+    syn.add_argument("--root", type=Path, default=Path("~/books/synthetic"))
     rev = sub.add_parser("refeval", help="оценить FB2 по эталону справочного набора")
     rev.add_argument("fb2", type=Path)
     rev.add_argument("gold", type=Path, help="gold/<имя>.json")
@@ -200,6 +205,11 @@ def main(argv: list[str] | None = None) -> int:
         from pdf2fb2 import refgold
 
         refgold.build_all(args.root.expanduser(), args.names or None)
+        return 0
+    if args.command == "synth":
+        from pdf2fb2 import synth
+
+        synth.build_all(args.root.expanduser(), args.names or None)
         return 0
     if args.command == "refeval":
         from pdf2fb2 import refeval

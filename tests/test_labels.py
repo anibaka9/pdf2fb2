@@ -265,7 +265,7 @@ def test_verdicts_and_catalog_update(tmp_path):
     c = defects.load(cat)
     assert c["P1"].judge["status"] == "measured" and c["P1"].judge["date"] == "2026-12-25"
     assert c["P1"].judge["note"].startswith("разметка человека: полнота 0.9")
-    assert "без человека: полнота: мутации" in c["P1"].judge["note"]
+    assert "без человека: показ по карте мест" in c["P1"].judge["note"]
     assert c["P1"].judge["model"] == "gemini-3.8-flash"
     assert c["T6"].judge["status"] == "insufficient"
     # повторный пересчёт не копит заметки

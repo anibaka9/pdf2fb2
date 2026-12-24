@@ -52,6 +52,7 @@ FOREIGN_MIN_WORDS = 8
 MISSING_IN_PLACE = 0.3
 MISSING_IN_BOOK = 0.6
 MISSING_MIN_LINES = 3
+EDGE_WORDS = 2  # несовпавших слов в начале (конце) соседнего блока, чтобы показать его
 NEAR_UNITS = 3  # блоков книги по обе стороны места, где ищутся ушедшие строки
 LINE_MIN_WORDS = 4
 
@@ -171,33 +172,34 @@ class PageMap:
             lo -= 1
         while hi + 1 < len(main) and not self.pages_of(main[hi + 1]):
             hi += 1
+        # несовпавшее на стыке страниц (колонтитул в тексте, вставка) — показывается с обеих
+        # сторон: блок соседней страницы, начатый (кончающийся) такими словами, — в место
+        if hi + 1 < len(main) and self._edge(main[hi + 1], first=True):
+            hi += 1
+        if lo > 0 and self._edge(main[lo - 1], first=False):
+            lo -= 1
         return [main[k] for k in range(lo, hi + 1)]
+
+    def _edge(self, i: int, first: bool) -> bool:
+        ps = self.units[i].pages
+        ps = ps[:EDGE_WORDS] if first else ps[-EDGE_WORDS:]
+        return len(ps) == EDGE_WORDS and all(p is None for p in ps)
 
     def split(self, i: int, page: int) -> tuple[int, int | None]:
         """Граница страницы внутри блока: (знак, с которого начинается `page`; знак, с
-        которого начинается следующая страница, или None). (0, None) — весь блок с `page`."""
+        которого начинается следующая страница, или None). (0, None) — весь блок с `page`.
+        Несовпавшие слова на стыке страниц — свои для обеих (их показывают, а не прячут)."""
         u = self.units[i]
         if u.title or not u.tokens or _tag(u.el) in ("table", "image"):
             # заголовок — несколько <p>, таблица — с пробелами между ячейками в FB2: знаки
             # текста не совпали бы со знаками HTML; такие блоки не делятся
             return 0, None
-        own = self.pages_of(i)  # страницы с достаточным числом совпавших слов: случайное
-        # совпадение одного слова границу не двигает
-        if not own:
-            return 0, None
-        if page not in own:  # весь блок с прошлых или со следующих страниц
-            return (u.length, None) if max(own) < page else (0, 0)
         ps = u.pages
-        start = 0
-        if min(own) < page:
-            first = next((k for k, p in enumerate(ps) if p is not None and p >= page), 0)
-            start = u.offsets[first]
-        end = None
-        if max(own) > page:
-            k0 = next((k for k, o in enumerate(u.offsets) if o >= start), 0)
-            nxt = next((k for k in range(k0, len(ps)) if ps[k] is not None and ps[k] > page), None)
-            if nxt is not None and u.offsets[nxt] > start:
-                end = u.offsets[nxt]
+        last_prev = max((k for k, p in enumerate(ps) if p is not None and p < page), default=-1)
+        k0 = last_prev + 1
+        start = 0 if k0 == 0 else (u.offsets[k0] if k0 < len(ps) else u.length)
+        nxt = next((k for k in range(k0, len(ps)) if ps[k] is not None and ps[k] > page), None)
+        end = None if nxt is None else max(u.offsets[nxt], start)
         return start, end
 
 
@@ -225,15 +227,19 @@ def build(fb2: Path, page_texts: list[str]) -> PageMap:
         i, k = where[bi]
         us[i].pages[k] = pdf_page[pj]
         us[i].matched[pdf_page[pj]] += 1
-    for u in us:  # несовпавшее слово — страница ближайшего совпавшего соседа в элементе
+    m = PageMap(us, len(page_texts), tree)
+    for i, u in enumerate(us):
+        own = m.pages_of(i)
+        # случайное совпадение одного слова с чужой страницей границу не двигает
+        u.pages = [p if p in own else None for p in u.pages]
         known = [k for k, p in enumerate(u.pages) if p is not None]
-        if not known:
-            continue
-        for k, p in enumerate(u.pages):
-            if p is None:
-                near = min(known, key=lambda x: (abs(x - k), x))
-                u.pages[k] = u.pages[near]
-    return PageMap(us, len(page_texts), tree)
+        # несовпавшее слово между словами одной страницы — с этой страницы; на стыке двух
+        # страниц, в начале и в конце блока — остаётся без страницы
+        for a, b in zip(known, known[1:], strict=False):
+            if u.pages[a] == u.pages[b]:
+                for k in range(a + 1, b):
+                    u.pages[k] = u.pages[a]
+    return m
 
 
 # --- проверка показа --------------------------------------------------------------------------

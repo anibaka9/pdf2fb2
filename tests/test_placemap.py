@@ -122,3 +122,28 @@ def test_check_catches_shift_not_converter_defects():
 def test_check_needs_page_text():
     r = pm.check_place("", [], ["что угодно"], [], set())
     assert r.ok and not r.checked
+
+
+def test_junk_at_page_join_shown_on_both_sides(tmp_path):
+    """Текст, которого нет в PDF (колонтитул в тексте, вставка мутации), на стыке страниц не
+    прячется приглушённым: он свой и для конца страницы, и для начала следующей."""
+    book, pages, (a, b1, b2, c, d1, d2, e) = paged()
+    junk = "Free download at www example org library"
+    sec = book.sections[0]
+    d = sec.content[4]
+    d.inlines = [Text(d1 + " " + junk + " " + d2)]
+    sec.content[5].inlines = [Text(junk + " " + e)]
+    fb2 = tmp_path / "b.fb2"
+    write(book, fb2)
+    m = pm.build(fb2, pages)
+    text = ["".join(u.el.itertext()) for u in m.units]
+    i_d = next(i for i, t in enumerate(text) if t.startswith(d1[:20]))
+    start, end = m.split(i_d, 2)
+    assert start == 0 and text[i_d][end:].startswith(d2[:15])  # вставка — на стр. 2
+    start, end = m.split(i_d, 3)
+    assert text[i_d][start:].startswith(junk)  # и на стр. 3
+    # блок E начат вставкой: он и в месте стр. 2 (вставка своя, E приглушён)
+    i_e = i_d + 1
+    assert i_e in m.place(2)
+    start, end = m.split(i_e, 2)
+    assert start == 0 and text[i_e][:end].strip() == junk

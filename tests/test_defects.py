@@ -17,6 +17,8 @@ def test_catalog_is_valid():
     s = defects.summary(cat)
     assert sum(len(v) for v in s.values()) == len(cat)
     assert "D1" in s["none"] and "T1" in s["invariant"]
+    # полнота, измеренная мутациями (этап 20, шаг 3)
+    assert cat["T1"].measured and 0 <= cat["T1"].measured["recall"] <= 1
 
 
 @pytest.mark.parametrize(
@@ -27,6 +29,7 @@ def test_catalog_is_valid():
         ('id="P1"\nname="a"\nweight="minor"', "description"),
         ('id="P1"\nname="a"\ndescription="b"\nweight="minor"\ncaught=[{by="oracle"}]', "ловит"),
         ('id="P1"\nname="a"\ndescription="b"\nweight="minor"\nseen=[{book="x"}]', "record"),
+        ('id="P1"\nname="a"\ndescription="b"\nweight="minor"\nmeasured={recall=0.5}', "date"),
     ],
 )
 def test_catalog_errors(tmp_path, body, err):

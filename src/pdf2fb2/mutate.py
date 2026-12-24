@@ -172,6 +172,9 @@ class Mutation:
     own: tuple[str, ...]  # проверки, которые по каталогу отвечают за класс
     fn: Callable[[Base, random.Random, float], Mutant]
     note: str = ""  # как устроена мутация, в итог
+    # контрольная: не бывает в жизни так, а показывает, что проверка в принципе видит класс
+    # (T3 после извлечения); в полноту класса не идёт
+    control: bool = False
 
 
 # --- обход книги ------------------------------------------------------------------------------
@@ -1109,7 +1112,15 @@ MUTS: dict[str, Mutation] = {
         Mutation("T2", "T2-model", "book", ("лишний текст",), m_t2_model, "дописана фраза"),
         Mutation("T3", "T3-pua", "ir", (), m_t3_pua, "цифры → U+F630… в текстовом слое"),
         Mutation("T3", "T3-ocr", "ir", (), m_t3_ocr, "буквы плохого OCR в текстовом слое"),
-        Mutation("T3", "T3-book", "book", _PROV, m_t3_book, "цифры → U+F630… после извлечения"),
+        Mutation(
+            "T3",
+            "T3-book",
+            "book",
+            _PROV,
+            m_t3_book,
+            "контроль: порча после извлечения",
+            control=True,
+        ),
         Mutation("T4", "T4", "book", (), m_t4, "соседние абзацы переставлены"),
         Mutation("T5", "T5-known", "ir", ("колонтитулы",), m_t5_known, "колонтитул узнан не везде"),
         Mutation("T5", "T5-unknown", "ir", ("колонтитулы",), m_t5_unknown, "адрес не узнан"),
@@ -1286,7 +1297,9 @@ def summarize(books: list[dict]) -> dict:
             for x in r["reacted"]:
                 s["checks"][x["check"]] = s["checks"].get(x["check"], 0) + 1
     by_cls: dict[str, dict] = {}
-    for s in by_mut.values():
+    for k, s in by_mut.items():
+        if k in MUTS and MUTS[k].control:
+            continue
         c = by_cls.setdefault(s["cls"], {"runs": 0, "caught": 0, "own": 0, "masked": 0})
         for f in ("runs", "caught", "own", "masked"):
             c[f] += s[f]
@@ -1371,6 +1384,10 @@ def save_result(result: dict, runs: Path = RUNS) -> Path:
     return path
 
 
+def _ctl(name: str) -> str:
+    return " (контроль)" if name in MUTS and MUTS[name].control else ""
+
+
 def update_catalog(result: dict, path: Path | None = None) -> int:
     """Записать измеренную полноту в каталог дефектов: строка `measured = {…}` после
     `caught` каждого измеренного класса (прежняя заменяется). Возвращает число классов."""
@@ -1393,11 +1410,14 @@ def update_catalog(result: dict, path: Path | None = None) -> int:
         if ln.startswith("caught = ") and cur in by_cls and by_cls[cur]["runs"]:
             c = by_cls[cur]
             how = "; ".join(
-                f"{k} {s['caught']}/{s['runs']}" for k, s in muts.items() if s["cls"] == cur
+                f"{k}{_ctl(k)} {s['caught']}/{s['runs']}"
+                for k, s in muts.items()
+                if s["cls"] == cur
             )
             out.append(
                 f"measured = {{ recall = {c['recall']}, own = {c['recall_own']},"
-                f' runs = {c["runs"]}, by = "{how}", date = "{date}", rev = "{rev}" }}'
+                f' masked = {c["masked"]}, runs = {c["runs"]}, by = "{how}", date = "{date}",'
+                f' rev = "{rev}" }}'
             )
             n += 1
     path.write_text("\n".join(out) + "\n", encoding="utf-8")

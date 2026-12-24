@@ -77,6 +77,8 @@ uv run pdf2fb2 assertions книга.fb2 ~/books/samples/assertions/книга.t
 uv run pdf2fb2 assertions книга.fb2 файл.txt --all                              # все
 ```
 
+**Мутации** ([`docs/evals.md`](docs/evals.md), разд. 8): `pdf2fb2 mutate [PDF…] [--only P1,T5-known] [--save папка] [--update-catalog]` вносит в книги рабочего набора дефекты классов каталога (в модель книги или в IR до сборки) и смотрит, ловит ли их отчёт; без моделей, бесплатно; итог — `~/books/bench-runs/mutations/<время>-<ревизия>.json`, полнота по классам — в `evals/defects.toml` (`measured`).
+
 Для вызова моделей нужен ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key`; без ключа работает `--no-llm`. Модели по этапам и бюджет задаются в `src/pdf2fb2/config.toml`. Образцы PDF — в `~/books/samples` на сервере, не в git.
 
 ## Сервер

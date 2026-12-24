@@ -10,6 +10,8 @@
     books/<id>.read/     HTML для чтения в браузере и картинки (делается при первом просмотре),
                          pdf/ — картинки страниц PDF для просмотра рядом (по запросу)
     work/                кэш этапов конвейера
+    labels/<задание>/    разметка человеком для калибровки судьи (`labels.py`): пары,
+                         картинки, labels.json — отметки
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import json
 import mimetypes
 import queue
 import re
+import tarfile
 import threading
 import time
 import traceback
@@ -309,7 +312,7 @@ progress {{ width: 12em; }}
 <h1>PDF → FB2</h1>
 <div id="drop">Перетащите PDF сюда или <input type="file" id="file" accept=".pdf,application/pdf" multiple>
 <div id="msg" class="muted"></div></div>
-<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a></p>
+<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{labels}</p>
 <table><tr><th>Книга</th><th>Статус</th><th></th></tr>
 {rows}
 </table>
@@ -435,6 +438,9 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                     rows="\n".join(_row(j) for j in jobs)
                     or "<tr><td colspan=3 class=muted>пока пусто</td></tr>",
                     refresh="setTimeout(() => location.reload(), 5000);" if busy else "",
+                    labels=' · <a href="label/">разметка</a>'
+                    if any((store.root / "labels").glob("*/set.json"))
+                    else "",
                 )
                 return self._send(200, page, "text/html; charset=utf-8")
             if path == "/api/jobs":
@@ -458,6 +464,8 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                     return self._send(200, data, "application/fb2+xml", {"Content-Disposition": cd})
                 rep = store.path("books", job.id, ".report.md").read_text("utf-8")
                 return self._send(200, rep, "text/plain; charset=utf-8")
+            if path == "/label" or path.startswith("/label/"):
+                return self._label_get(path)
             m = re.fullmatch(
                 r"/books/([0-9a-f]{16})/(read|report|report\.md|fb2|pages\.json|img/[\w.\-]+"
                 r"|pdf/\d{1,5}/\d{1,4})",
@@ -502,6 +510,75 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             cache = {"Cache-Control": "max-age=86400"}
             return self._send(200, img.read_bytes(), ctype, cache)
 
+        def _label_get(self, path: str) -> None:
+            """Разметка человеком (`labels.py`): `label/` — задания, `label/<имя>/` — список
+            показов, `label/<имя>/<n>` — пара, картинки и `labels.json`."""
+            from pdf2fb2 import labels
+
+            root = store.root / "labels"
+            if path in ("/label", "/label/"):
+                if path == "/label":
+                    return self._send(302, "", "text/plain", {"Location": "label/"})
+                return self._send(200, labels.index_html(root), "text/html; charset=utf-8")
+            m = re.fullmatch(
+                r"/label/([\w\-]{1,64})(/|/\d{1,4}|/labels\.json|/(?:pages|img)/[\w.\-]{1,120})?",
+                path,
+            )
+            meta = labels.load_set(root / m[1]) if m else None
+            if meta is None:
+                return self._send(404, "нет такого задания", "text/plain; charset=utf-8")
+            folder, what = root / m[1], m[2] or ""
+            if what == "":
+                return self._send(302, "", "text/plain", {"Location": f"{m[1]}/"})
+            if what == "/":
+                page = labels.overview_html(folder, meta)
+                return self._send(200, page, "text/html; charset=utf-8")
+            if what == "/labels.json":
+                body = json.dumps(
+                    {"items": labels.load_labels(folder), "set": meta["name"]},
+                    ensure_ascii=False,
+                    indent=1,
+                )
+                return self._send(200, body, "application/json; charset=utf-8")
+            if what[1:].isdigit():
+                n = int(what[1:])
+                if not 1 <= n <= len(meta["items"]):
+                    return self._send(404, "нет такой пары", "text/plain; charset=utf-8")
+                page = labels.page_html(folder, meta, n)
+                return self._send(
+                    200, page, "text/html; charset=utf-8", {"Cache-Control": "no-store"}
+                )
+            f = folder / what[1:]
+            if not f.is_file() or f.name.startswith("."):
+                return self._send(404, "нет картинки", "text/plain; charset=utf-8")
+            ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+            return self._send(200, f.read_bytes(), ctype, {"Cache-Control": "max-age=86400"})
+
+        def _label_post(self, path: str) -> None:
+            from pdf2fb2 import labels
+
+            root = store.root / "labels"
+            size = int(self.headers.get("Content-Length") or 0)
+            if size <= 0 or size > MAX_UPLOAD:
+                return self._send(413, "пусто или больше 512 МБ", "text/plain; charset=utf-8")
+            data = self.rfile.read(size)
+            m = re.fullmatch(r"/api/labels/([\w\-]{1,64})", path)
+            if m:
+                try:
+                    labels.unpack(data, root, m[1])
+                except (ValueError, OSError, KeyError, tarfile.TarError) as e:
+                    return self._send(400, f"не принято: {e}", "text/plain; charset=utf-8")
+                return self._send(201, json.dumps({"url": f"label/{m[1]}/"}), "application/json")
+            m = re.fullmatch(r"/label/([\w\-]{1,64})/(\d{1,4})", path)
+            meta = labels.load_set(root / m[1]) if m else None
+            if meta is None:
+                return self._send(404, "нет такого задания", "text/plain; charset=utf-8")
+            try:
+                lab = labels.save_label(root / m[1], meta, int(m[2]), json.loads(data))
+            except (ValueError, AttributeError) as e:
+                return self._send(400, f"не сохранено: {e}", "text/plain; charset=utf-8")
+            return self._send(200, json.dumps(lab, ensure_ascii=False), "application/json")
+
         def _pdf_page(self, job_id: str, out: Path, what: str) -> None:
             """Картинка страницы PDF: `pdf/<страница с единицы>/<ширина>`."""
             from pdf2fb2 import pdfview
@@ -521,6 +598,8 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
 
         def do_POST(self) -> None:  # noqa: N802
             path = urllib.parse.urlsplit(self.path).path
+            if path.startswith(("/api/labels/", "/label/")):
+                return self._label_post(path)
             if path != "/api/upload":
                 return self._send(404, "не найдено", "text/plain; charset=utf-8")
             size = int(self.headers.get("Content-Length") or 0)

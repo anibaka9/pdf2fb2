@@ -292,21 +292,30 @@ class Renderer:
             self._books[fb2] = (out / "index.html", anchors(ids))
         return self._books[fb2]
 
-    def book_place(self, fb2: Path, page: int) -> tuple[bytes, list[str], str, bool]:
-        """Снимок места книги для страницы `page`, блоки текста, якорь начала, обрезан ли."""
+    def _place(self, fb2: Path, page: int):
+        """Открыть книгу в браузере и оставить на странице только место для `page`:
+        (страница браузера или None, блоки текста, якорь начала, папка книги)."""
         index, pages = self._book(fb2)
         start, end = span(page, pages)
         if start is None:
-            return b"", [], "", False
+            return None, [], "", index.parent
         assert self._browser is not None
         pg = self._browser.new_page(
             viewport={"width": BOOK_WIDTH, "height": 1200}, device_scale_factor=1
         )
+        pg.goto(index.as_uri())
+        blocks = pg.evaluate(_CUT, [start, end, start == f"page-{page}"])
+        if blocks is None:
+            pg.close()
+            return None, [], start, index.parent
+        return pg, blocks, start, index.parent
+
+    def book_place(self, fb2: Path, page: int) -> tuple[bytes, list[str], str, bool]:
+        """Снимок места книги для страницы `page`, блоки текста, якорь начала, обрезан ли."""
+        pg, blocks, start, _ = self._place(fb2, page)
+        if pg is None:
+            return b"", [], start, False
         try:
-            pg.goto(index.as_uri())
-            blocks = pg.evaluate(_CUT, [start, end, start == f"page-{page}"])
-            if blocks is None:
-                return b"", [], start, False
             pg.wait_for_load_state("load")
             height = pg.evaluate("document.documentElement.scrollHeight")
             partial = height > MAX_BOOK_HEIGHT
@@ -319,6 +328,18 @@ class Renderer:
         finally:
             pg.close()
         return png, blocks, start, partial
+
+    def place_html(self, fb2: Path, page: int) -> tuple[str, list[str], Path]:
+        """То же место, что видит судья, HTML-кусок (для разметки человеком, `labels.py`):
+        HTML, блоки текста, папка книги (картинки — `img/` в ней). Пустой HTML — места нет."""
+        pg, blocks, _, folder = self._place(fb2, page)
+        if pg is None:
+            return "", [], folder
+        try:
+            body = pg.evaluate("document.body.innerHTML")
+        finally:
+            pg.close()
+        return body, blocks, folder
 
     def pair(self, pdf: Path, fb2: Path, page: int) -> Pair:
         png, blocks, start, partial = self.book_place(fb2, page)

@@ -110,6 +110,22 @@ def build_parser() -> argparse.ArgumentParser:
     jd.add_argument("--model", help="модель вместо [stages.judge]")
     jd.add_argument("--images", type=Path, help="сохранить пары картинок в папку")
     jd.add_argument("--json", type=Path, help="записать вердикты в JSON")
+    ho = sub.add_parser(
+        "holdout",
+        help="отложенный набор: прогон и только сводка цифрами (набор не читается, evals.md)",
+    )
+    ho.add_argument("root", type=Path, help="папка набора с manifest.json")
+    ho.add_argument("--work", type=Path, default=Path("~/books/bench-runs/work"))
+    ho.add_argument("--runs", type=Path, default=Path("~/books/bench-runs/holdout6"))
+    ho.add_argument("--no-llm", action="store_true", help="конвейер без моделей, без судьи")
+    ho.add_argument("--judge-pages", type=int, default=6, help="страниц на книгу (0 — без судьи)")
+    ho.add_argument("--judge-usd", type=float, default=0.8, help="потолок трат судьи на прогон")
+    ho.add_argument("--judge-books", type=int, help="судья только на стольких книгах (случайно)")
+    ho.add_argument("--gold", action="store_true", help="сначала собрать эталоны из исходников")
+    ho.add_argument("--against", type=Path, help="сводка, с которой сравнить (.summary.json)")
+    ho.add_argument(
+        "--resummarize", type=Path, help="пересчитать сводку из сырого итога (.raw.json)"
+    )
     submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
     submit.add_argument("pdf", type=Path)
     submit.add_argument(
@@ -299,6 +315,49 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps([v.to_json() for v in verdicts], ensure_ascii=False, indent=1),
                 encoding="utf-8",
             )
+        return 0
+    if args.command == "holdout":
+        from pdf2fb2 import holdout as ho
+
+        root = args.root.expanduser()
+        runs = args.runs.expanduser()
+        if not (root / "manifest.json").is_file():
+            print(f"нет {root / 'manifest.json'}", file=sys.stderr)
+            return 2
+
+        def log(msg: str) -> None:
+            print(msg, flush=True)
+
+        if args.gold:
+            ho.build_golds(root, log)
+        if args.resummarize:
+            raw = json.loads(args.resummarize.expanduser().read_text(encoding="utf-8"))
+            summary = ho.summarize(raw)
+            sp = args.resummarize.expanduser().with_name(
+                args.resummarize.name.replace(".raw.json", ".summary.json")
+            )
+            sp.write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+            sp.with_suffix(".md").write_text(ho.render(summary) + "\n", encoding="utf-8")
+        else:
+            raw = ho.run(
+                root,
+                args.work.expanduser(),
+                llm=not args.no_llm,
+                judge_k=0 if args.no_llm else args.judge_pages,
+                judge_usd=args.judge_usd,
+                judge_books=args.judge_books,
+                log=log,
+            )
+            summary = ho.summarize(raw)
+            rp, sp = ho.save(raw, summary, runs)
+            print(f"\nсырой итог (не открывать): {rp}")
+        print()
+        print(ho.render(summary))
+        prev = args.against or ho.previous_summary(runs, summary["llm"], exclude=sp)
+        if prev is not None:
+            old = json.loads(Path(prev).expanduser().read_text(encoding="utf-8"))
+            print("\n" + ho.compare(old, summary))
+        print(f"\nсводка: {sp}")
         return 0
     if args.command == "submit":
         from pdf2fb2.client import submit as send

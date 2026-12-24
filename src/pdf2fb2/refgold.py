@@ -73,17 +73,27 @@ def run_pandoc(src: Path, fmt: str, replace: list | None = None) -> dict:
     return _pandoc(data, fmt, src)
 
 
+# потолок pandoc: на части исходников LaTeX (holdout6, Gutenberg) он раздувался до 12 ГБ и
+# подвешивал сервер; с потолком — ошибка, книга без эталона
+PANDOC_MEM = "2G"
+PANDOC_TIMEOUT = 300
+
+
 def _pandoc(data: bytes, fmt: str, src: Path) -> dict:
     dropped: list[int] = []
     closed = 0
     for _ in range(200):
-        r = subprocess.run(
-            [pandoc_bin(), "-f", fmt, "-t", "json"],
-            input=data,
-            capture_output=True,
-            cwd=src.parent,
-            check=False,
-        )
+        try:
+            r = subprocess.run(
+                [pandoc_bin(), "-f", fmt, "-t", "json", "+RTS", f"-M{PANDOC_MEM}", "-RTS"],
+                input=data,
+                capture_output=True,
+                cwd=src.parent,
+                check=False,
+                timeout=PANDOC_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"pandoc: дольше {PANDOC_TIMEOUT} с на {src.name}") from None
         if r.returncode == 0:
             ast = json.loads(r.stdout)
             ast["dropped_lines"] = dropped

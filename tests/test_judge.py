@@ -4,11 +4,9 @@
 import json
 
 import pytest
-from test_reader import paged_book
 
 from pdf2fb2 import judge as jg
 from pdf2fb2 import judgeeval as je
-from pdf2fb2.fb2 import write
 from pdf2fb2.llm import LLMError, Reply
 
 
@@ -68,13 +66,7 @@ def test_verify_keeps_only_checkable():
     assert jg.verify({"x": 1}, {"P1"}, "", "")[1] == ["ответ не по схеме: нет списка defects"]
 
 
-def test_span_and_pages():
-    pages = jg.anchors(["page-1", "page-3", "page-5", "n1", "page-x"])
-    assert pages == [1, 3, 5]
-    assert jg.span(3, pages) == ("page-3", "page-5")
-    assert jg.span(4, pages) == ("page-3", "page-5")  # своего якоря нет: абзац начат раньше
-    assert jg.span(5, pages) == ("page-5", None)
-    assert jg.span(0, pages) == (None, "page-1")
+def test_parse_pages():
     assert jg.parse_pages("3,5-7, 9-8,40", 10) == [3, 5, 6, 7]
 
 
@@ -126,20 +118,26 @@ def _browser_ok() -> bool:
 
 @pytest.mark.skipif(not _browser_ok(), reason="нет playwright/chromium (extra lab)")
 def test_renderer_cuts_place(tmp_path):
-    fb2 = tmp_path / "b.fb2"
-    write(paged_book(), fb2)
+    from test_placemap import paged_files
+
+    fb2, pdf, (a, b1, b2, c, d1, d2, e) = paged_files(tmp_path)
     with jg.Renderer() as r:
-        png, blocks, start, partial = r.book_place(fb2, 1)
-        assert png[:8] == b"\x89PNG\r\n\x1a\n" and start == "page-1" and not partial
-        assert blocks[0] == "## Глава 1"  # прошлый блок — название книги — не берётся
-        assert any("Длинный абзац" in b for b in blocks)
-        assert "[сноска] Текст сноски." in blocks  # сноска места — под ним
-        assert not any("Ещё на стр. 3" in b for b in blocks)
-        # у стр. 3 свой якорь: место — с предыдущего блока (хвост прошлой страницы)
-        _, blocks, start, _ = r.book_place(fb2, 3)
-        assert start == "page-3"
-        assert any("Ещё на стр. 3" in b for b in blocks)
-        assert not any("вложенный" in b for b in blocks)
+        png, place, partial = r.book_place(pdf, fb2, 2)
+        assert png[:8] == b"\x89PNG\r\n\x1a\n" and not partial
+        assert place.check["ok"] and place.check["checked"], place.check
+        bl = place.blocks
+        assert len(bl) == 5, bl  # B, C, рисунок, D и сноска; ни A, ни E
+        assert bl[0].startswith(f"⟨с прошлой стр.: {b1[:20]}") and b2[:20] in bl[0]
+        assert bl[1].startswith(c[:20]) and bl[2].startswith("[рисунок")
+        assert bl[3].startswith(d1[:20]) and f"⟨на след. стр.: {d2[:20]}" in bl[3]
+        assert bl[4] == "[сноска] Footnote text of page two."
+        html, place2, _ = r.place_html(pdf, fb2, 2)
+        assert 'class="judge-prev"' in html and "← с прошлой стр." in html
+        assert 'class="judge-next"' in html and a[:20] not in html
+        # стр. 1: заголовок, A, начало B; сноска — на стр. 2, здесь её нет
+        _, p1, _ = r.book_place(pdf, fb2, 1)
+        assert p1.blocks[0] == "## Chapter" and len(p1.blocks) == 3
+        assert "⟨на след. стр.:" in p1.blocks[2]
 
 
 def _row(kind, book, page, truth, got, known=(), key=None):

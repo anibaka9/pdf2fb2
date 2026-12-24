@@ -4,11 +4,12 @@
 Инструмент лаборатории, не конвейера: в отчёт и обычный `convert` не входит.
 
 - **Пара картинок.** Страница PDF — PyMuPDF (серым, ~900 пикселей по ширине). Место книги —
-  HTML из `reader.py`, от якоря `page-N` до следующего якоря страницы; снимок Playwright
-  (ширина колонки текста ~760 пикселей, масштаб 1). Сноски, на которые ссылается это место,
-  дорисовываются под ним блоком «Сноски» (в книге они в конце). Если у страницы нет своего
-  якоря (абзац начат раньше), место начинается с ближайшего якоря до неё — с хвоста
-  прошлой страницы; судья об этом предупреждён.
+  HTML из `reader.py`: ровно блоки книги, в которых есть текст страницы (карта мест,
+  `placemap`); части абзацев с соседних страниц — серым с меткой. Снимок Playwright (ширина
+  колонки текста ~760 пикселей, масштаб 1). Сноски, на которые ссылается это место,
+  дорисовываются под ним блоком «Сноски» (в книге они в конце).
+- **Проверка показа** (`placemap.check_place`): совпадает ли показанное место со страницей
+  по словам. Пара, не прошедшая её, — «ошибка показа»: в замер не идёт.
 - **Вход модели**: обе картинки в случайном (повторяемом) порядке с подписями, классы
   каталога, видимые на паре страниц (id, название, описание), и текст книги этого места
   блоками с номерами `b1…`. Текстовый слой PDF модели не даётся: правда о странице — её
@@ -59,8 +60,11 @@ SYSTEM = """Ты — придирчивый корректор электрон�
 
 PROMPT = """{order}
 
-Место книги — от начала этой страницы PDF до начала следующей: в нём может быть хвост
-абзаца с прошлой страницы и начало абзаца со следующей — это нормально.{partial}
+Место книги — блоки книги, в которых есть текст этой страницы PDF. Если абзац начат на
+прошлой странице или продолжен на следующей, он показан целиком, но часть с соседней
+страницы — серым с меткой «← с прошлой стр.» или «на след. стр. →» (в тексте ниже —
+⟨с прошлой стр.: …⟩, ⟨на след. стр.: …⟩). Эти части — не лишний текст и не дубль: о них
+не суди, сравнивай со страницей PDF только остальное.{partial}
 
 НЕ дефекты (так и должно быть в электронной книге):
 - другие переносы строк и ширина колонки; слова, разорванные переносом в PDF, в книге целые;
@@ -114,9 +118,10 @@ class Pair:
     pdf_png: bytes
     book_png: bytes
     blocks: list[str]  # «b1 # Заголовок», «b2 текст…»
-    start: str  # якорь, с которого начато место
+    start: str  # какие блоки книги показаны («12–15»)
     partial: bool = False  # место книги обрезано по высоте
     empty: bool = False  # в книге для страницы ничего нет
+    check: dict = field(default_factory=dict)  # проверка показа (`placemap.check_place`)
 
 
 @dataclass
@@ -162,82 +167,117 @@ def pdf_page_texts(pdf: Path) -> list[str]:
         return [p.get_text() for p in d]
 
 
-_PAGE_ID = re.compile(r"^page-(\d+)$")
-
-
-def anchors(ids: list[str]) -> list[int]:
-    return sorted({int(m[1]) for i in ids if (m := _PAGE_ID.match(i))})
-
-
-def span(page: int, pages: list[int]) -> tuple[str | None, str | None]:
-    """Якорь начала места страницы `page` и якорь конца (следующей страницы) или None."""
-    before = [p for p in pages if p <= page]
-    after = [p for p in pages if p > page]
-    start = f"page-{before[-1]}" if before else None
-    end = f"page-{after[0]}" if after else None
-    return start, end
-
-
-# JS: вырезать из страницы reader.py место от якоря до якоря, приписать его сноски,
-# заменить им тело страницы; вернуть блоки текста. Якорь заголовка — <span> внутри <hN>.
+# JS: вырезать из страницы reader.py место — блоки `data-s` от lo до hi (`placemap`),
+# приглушить части блоков с соседних страниц, приписать сноски места, заменить им тело
+# страницы; вернуть текст блоков (с пометками ⟨…⟩), текст без соседних частей и сноски.
 _CUT = r"""
-([startId, endId, withPrev]) => {
-  const block = (el) => {
-    if (!el) return null;
-    return el.closest('h1,h2,h3,h4,h5,h6') || el.closest('table') || el;
-  };
+([lo, hi, splits]) => {
+  const block = (el) => el && (el.closest('h1,h2,h3,h4,h5,h6') || el.closest('table') || el);
   const notesDiv = document.querySelector('div.notes');
-  let s = block(document.getElementById(startId));
-  if (!s || (notesDiv && notesDiv.contains(s))) return null;
-  if (withPrev) {  // страница могла начаться хвостом абзаца, начатого раньше
-    const all = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,tr,figure'))
-      .filter(x => !(notesDiv && notesDiv.contains(x)) && !x.closest('nav'));
-    const k = all.findIndex(x => x === s || s.contains(x) ||
-      (s.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING));
-    if (k > 0) {
-      const p = all[k - 1];
-      if (!p.closest('h1.book') && !p.classList.contains('author')) s = block(p);
+  const s = block(document.querySelector(`[data-s="${lo}"]`));
+  const e = block(document.querySelector(`[data-s="${hi}"]`));
+  if (!s || !e) return null;
+  const MARK = 'font:italic 12px/1.2 sans-serif;color:#666;background:#ececec;' +
+    'border-radius:3px;padding:0 .35em;margin:0 .3em;white-space:nowrap';
+  const DIM = 'color:#a3a3a3';
+  const mark = (el, a, b) => {  // знаки [0, a) — с прошлой стр., [b, …) — со следующей
+    const texts = () => {
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const all = [];
+      while (w.nextNode()) all.push(w.currentNode);
+      return all;
+    };
+    const pos = texts().reduce((n, t) => n + t.data.length, 0);
+    const cut = (kind, from, to) => {  // обернуть знаки [from, to) в span
+      let p = 0;
+      const spans = [];
+      for (const n of texts()) {
+        const len = n.data.length;
+        const x = Math.max(from, p), y = Math.min(to, p + len);
+        if (x < y) {
+          let t = n;
+          if (x > p) t = t.splitText(x - p);
+          if (y < p + len) t.splitText(y - x);
+          const sp = document.createElement('span');
+          sp.className = 'judge-' + kind;
+          sp.style.cssText = DIM;
+          t.parentNode.insertBefore(sp, t);
+          sp.appendChild(t);
+          spans.push(sp);
+        }
+        p += len;
+      }
+      return spans;
+    };
+    const label = (text, before) => {
+      const m = document.createElement('span');
+      m.className = 'judge-mark';
+      m.style.cssText = MARK;
+      m.textContent = text;
+      before.parentNode.insertBefore(m, before);
+    };
+    if (b !== null && b < pos) {
+      const sp = cut('next', b, pos);
+      if (sp.length) label('на след. стр. →', sp[0]);
     }
+    if (a > 0) {
+      const sp = cut('prev', 0, Math.min(a, pos));
+      if (sp.length) label('← с прошлой стр.', sp[0]);
+    }
+  };
+  for (const [k, [a, b]] of Object.entries(splits)) {
+    const el = document.querySelector(`[data-s="${k}"]`);
+    if (el) mark(el, a, b);
   }
-  let e = block(endId ? document.getElementById(endId) : null);
-  if (e && notesDiv && notesDiv.contains(e)) e = null;
   const r = document.createRange();
   r.setStartBefore(s);
-  if (e) r.setEndBefore(e);
-  else if (notesDiv) r.setEndBefore(notesDiv);
-  else r.setEndAfter(document.body.lastChild);
+  r.setEndAfter(e);
   const box = document.createElement('div');
   box.className = 'judge-place';
   box.appendChild(r.cloneContents());
   const seen = new Set();
   const notes = [];
   box.querySelectorAll('a.note').forEach(a => {
+    // сноска соседней страницы: ссылка в приглушённой части или сама целиком приглушена
+    const dim = Array.from(a.querySelectorAll('.judge-prev,.judge-next'))
+      .map(x => x.textContent).join('').trim();
+    if (a.closest('.judge-prev,.judge-next') || (dim && dim === a.textContent.trim())) return;
     const id = (a.getAttribute('href') || '').slice(1);
     if (!id || seen.has(id)) return;
     seen.add(id);
     const n = document.getElementById(id);
     if (n && notesDiv && notesDiv.contains(n)) notes.push(n.cloneNode(true));
   });
-  const blocks = [];
-  const walk = (root, notePart) => {
+  const text = (el, own) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('.judge-mark').forEach(x => x.remove());
+    c.querySelectorAll('.judge-prev,.judge-next').forEach(x => {
+      if (own) { x.remove(); return; }
+      const w = x.classList.contains('judge-prev') ? 'с прошлой стр.' : 'на след. стр.';
+      x.replaceWith(document.createTextNode(` ⟨${w}: ${x.textContent}⟩ `));
+    });
+    return (c.textContent || '').replace(/\s+/g, ' ').trim();
+  };
+  const blocks = [], own = [], noteText = [];
+  const walkBlocks = (root, notePart) => {
     root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,tr,figure').forEach(el => {
       if (el.tagName === 'P' && el.closest('td,th')) return;
       if (notePart && el.tagName === 'H2') return;
-      let t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      let t = text(el, false), o = text(el, true);
       let pre = '';
       if (/^H\d$/.test(el.tagName)) pre = '#'.repeat(Math.min(+el.tagName[1], 4)) + ' ';
       else if (el.classList.contains('subtitle')) pre = '### ';
       else if (el.tagName === 'TR') {
-        t = Array.from(el.children).map(c => (c.innerText || '').replace(/\s+/g, ' ').trim())
-          .join(' | ');
+        t = o = Array.from(el.children).map(c => text(c, true)).join(' | ');
         pre = '| ';
-      } else if (el.tagName === 'FIGURE') { t = '[рисунок' + (t ? ': ' + t : '') + ']'; }
+      } else if (el.tagName === 'FIGURE') { t = '[рисунок' + (t ? ': ' + t : '') + ']'; o = ''; }
       else if (el.closest('blockquote,.epigraph,.poem')) pre = '> ';
-      if (notePart) pre = '[сноска] ' + pre;
+      if (notePart) { pre = '[сноска] ' + pre; noteText.push(o); }
+      else own.push(o);
       if (t) blocks.push(pre + t);
     });
   };
-  walk(box, false);
+  walkBlocks(box, false);
   document.body.innerHTML = '';
   document.body.appendChild(box);
   if (notes.length) {
@@ -248,23 +288,35 @@ _CUT = r"""
     nd.appendChild(h);
     notes.forEach(n => nd.appendChild(n));
     document.body.appendChild(nd);
-    walk(nd, true);
+    walkBlocks(nd, true);
   }
   document.querySelectorAll('img').forEach(i => i.loading = 'eager');
   document.body.style.margin = '1em auto';
-  return blocks;
+  return {blocks, own, notes: noteText};
 }
 """
 
 
+@dataclass
+class Place:
+    """Место книги для страницы: блоки текста (с пометками частей с соседних страниц),
+    проверка показа (`placemap.check_place`)."""
+
+    blocks: list[str]
+    check: dict
+    span: str = ""  # «блоки 12–15» — какие элементы книги показаны
+
+
 class Renderer:
-    """Снимки мест книги через Playwright; HTML книги (`reader.render`) — раз на FB2."""
+    """Снимки мест книги через Playwright. HTML книги (`reader.render`) и карта мест
+    (`placemap.build`) — раз на FB2; место страницы — по карте, не по якорям."""
 
     def __init__(self) -> None:
         self._pw = None
         self._browser = None
         self._tmp = tempfile.TemporaryDirectory(prefix="judge-")
-        self._books: dict[Path, tuple[Path, list[int]]] = {}
+        self._books: dict[tuple[Path, Path], tuple[Path, object]] = {}
+        self._texts: dict[Path, list[str]] = {}
 
     def __enter__(self) -> Renderer:
         from playwright.sync_api import sync_playwright
@@ -280,41 +332,74 @@ class Renderer:
             self._pw.stop()
         self._tmp.cleanup()
 
-    def _book(self, fb2: Path) -> tuple[Path, list[int]]:
-        fb2 = fb2.resolve()
-        if fb2 not in self._books:
+    def texts(self, pdf: Path) -> list[str]:
+        pdf = pdf.resolve()
+        if pdf not in self._texts:
+            self._texts[pdf] = pdf_page_texts(pdf)
+        return self._texts[pdf]
+
+    def _book(self, pdf: Path, fb2: Path):
+        key = (pdf.resolve(), fb2.resolve())
+        if key not in self._books:
+            from pdf2fb2 import placemap
             from pdf2fb2.reader import render
 
-            key = hashlib.sha256(str(fb2).encode()).hexdigest()[:12]
-            out = Path(self._tmp.name) / key
-            render(fb2, out)
-            ids = json.loads((out / "ids.json").read_text(encoding="utf-8"))["ids"]
-            self._books[fb2] = (out / "index.html", anchors(ids))
-        return self._books[fb2]
+            pm = placemap.build(fb2, self.texts(pdf))
+            name = hashlib.sha256(str(key).encode()).hexdigest()[:12]
+            out = Path(self._tmp.name) / name
+            render(fb2, out, pm.reader_map())
+            index = out / "index.html"
+            # просмотр рядом с PDF (скрипт) судье не нужен
+            index.write_text(
+                re.sub(r"<script>.*?</script>", "", index.read_text("utf-8"), flags=re.S),
+                "utf-8",
+            )
+            self._books[key] = (index, pm)
+        return self._books[key]
 
-    def _place(self, fb2: Path, page: int):
-        """Открыть книгу в браузере и оставить на странице только место для `page`:
-        (страница браузера или None, блоки текста, якорь начала, папка книги)."""
-        index, pages = self._book(fb2)
-        start, end = span(page, pages)
-        if start is None:
-            return None, [], "", index.parent
+    def _place(self, pdf: Path, fb2: Path, page: int):
+        """Открыть книгу в браузере и оставить только место для `page`:
+        (страница браузера или None, Place, папка книги)."""
+        from pdf2fb2 import placemap
+
+        index, pm = self._book(pdf, fb2)
+        idx = pm.place(page)
+        if not idx:
+            return (
+                None,
+                Place([], {"ok": True, "reason": "места нет", "checked": False}),
+                (index.parent),
+            )
+        splits = {i: list(sp) for i in idx if (sp := pm.split(i, page)) != (0, None)}
         assert self._browser is not None
         pg = self._browser.new_page(
             viewport={"width": BOOK_WIDTH, "height": 1200}, device_scale_factor=1
         )
         pg.goto(index.as_uri())
-        blocks = pg.evaluate(_CUT, [start, end, start == f"page-{page}"])
-        if blocks is None:
+        res = pg.evaluate(_CUT, [idx[0], idx[-1], splits])
+        if res is None:
             pg.close()
-            return None, [], start, index.parent
-        return pg, blocks, start, index.parent
+            return (
+                None,
+                Place([], {"ok": False, "reason": "блоки не нашлись в HTML"}),
+                (index.parent),
+            )
+        t = self.texts(pdf)
+        near = [t[i] for i in (page - 2, page) if 0 <= i < len(t)]
+        check = placemap.check_place(
+            t[page - 1] if 0 < page <= len(t) else "",
+            near,
+            res["own"],
+            res["notes"],
+            pm.near_bigrams(idx),
+        )
+        return pg, Place(res["blocks"], check.to_json(), f"{idx[0]}–{idx[-1]}"), index.parent
 
-    def book_place(self, fb2: Path, page: int) -> tuple[bytes, list[str], str, bool]:
-        """Снимок места книги для страницы `page`, блоки текста, якорь начала, обрезан ли."""
-        pg, blocks, start, _ = self._place(fb2, page)
+    def book_place(self, pdf: Path, fb2: Path, page: int) -> tuple[bytes, Place, bool]:
+        """Снимок места книги для страницы `page`, место (блоки, проверка), обрезан ли."""
+        pg, place, _ = self._place(pdf, fb2, page)
         if pg is None:
-            return b"", [], start, False
+            return b"", place, False
         try:
             pg.wait_for_load_state("load")
             height = pg.evaluate("document.documentElement.scrollHeight")
@@ -327,34 +412,36 @@ class Renderer:
             )
         finally:
             pg.close()
-        return png, blocks, start, partial
+        return png, place, partial
 
-    def place_html(self, fb2: Path, page: int) -> tuple[str, list[str], Path]:
+    def place_html(self, pdf: Path, fb2: Path, page: int) -> tuple[str, Place, Path]:
         """То же место, что видит судья, HTML-кусок (для разметки человеком, `labels.py`):
-        HTML, блоки текста, папка книги (картинки — `img/` в ней). Пустой HTML — места нет."""
-        pg, blocks, _, folder = self._place(fb2, page)
+        HTML, место (блоки, проверка), папка книги (картинки — `img/` в ней). Пустой HTML —
+        места нет. Пометки частей с соседних страниц — стилями в самом HTML."""
+        pg, place, folder = self._place(pdf, fb2, page)
         if pg is None:
-            return "", [], folder
+            return "", place, folder
         try:
             body = pg.evaluate("document.body.innerHTML")
         finally:
             pg.close()
-        return body, blocks, folder
+        return body, place, folder
 
     def pair(self, pdf: Path, fb2: Path, page: int) -> Pair:
-        png, blocks, start, partial = self.book_place(fb2, page)
+        png, place, partial = self.book_place(pdf, fb2, page)
         numbered = [
             f"b{i} {b[:MAX_BLOCK_CHARS]}" + ("…" if len(b) > MAX_BLOCK_CHARS else "")
-            for i, b in enumerate(blocks, 1)
+            for i, b in enumerate(place.blocks, 1)
         ]
         return Pair(
             page,
             render_pdf_page(pdf, page),
             png,
             numbered,
-            start,
+            place.span,
             partial,
-            empty=not blocks,
+            empty=not place.blocks,
+            check=place.check,
         )
 
 

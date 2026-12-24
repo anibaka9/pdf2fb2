@@ -74,6 +74,7 @@ CLASS_GROUPS: dict[str, set[str]] = {
     "F1": {"extra"},
     "F5": {"extra"},
 }
+DISPLAY_ERROR = "ошибка показа"  # пара, место книги которой не прошло `placemap.check_place`
 NO_EXTRA = ("arxiv-1col", "arxiv-2col", "gutenberg-tex")  # «лишнее» эталона — формулы
 MIN_RUN = 4  # слов в куске пропущенного или лишнего текста, чтобы считать бедой страницы
 MIN_PAGE_WORDS = 40
@@ -287,6 +288,22 @@ def run(
                 texts[s.pdf] = jg.pdf_page_texts(Path(s.pdf))
             pairs.append((s, r.pair(Path(s.pdf), Path(s.fb2), s.page)))
 
+    shown = []
+    for s, pair in pairs:
+        if pair.check.get("ok", True):
+            shown.append((s, pair))
+            continue
+        # ошибка показа: место книги не совпало со страницей — судью не зовём, пара в замер
+        # не идёт (`score` считает её отдельно)
+        v = jg.Verdict(s.book, s.page, "", error=f"{DISPLAY_ERROR}: {pair.check.get('reason')}")
+        done[s.key] = {
+            "sample": {**asdict(s), "key": s.key},
+            "verdict": v.to_json(),
+            "display": pair.check,
+        }
+        log(f"ошибка показа: {s.key} — {pair.check.get('reason')}")
+    pairs = shown
+
     def one(item):
         s, pair = item
         t = texts[s.pdf]
@@ -298,7 +315,11 @@ def run(
     t0 = time.monotonic()
     with ThreadPoolExecutor(threads) as ex:
         for k, (s, v) in enumerate(ex.map(one, pairs), 1):
-            done[s.key] = {"sample": {**asdict(s), "key": s.key}, "verdict": v.to_json()}
+            done[s.key] = {
+                "sample": {**asdict(s), "key": s.key},
+                "verdict": v.to_json(),
+                "display": pair.check,
+            }
             mark = v.error or (",".join(sorted(v.classes)) or "—")
             log(f"[{k}/{len(pairs)}] {s.key} truth={s.truth} → {mark} ${v.cost:.4f}")
     rows = [done[s.key] for s in samples if s.key in done]
@@ -327,13 +348,14 @@ def _ratio(a: int, b: int) -> float | None:
 def score(rows: list[dict]) -> dict:
     """Полнота и точность судья по выборке: мутации (с парным контролем), справочный набор,
     цена."""
+    display = [r for r in rows if r["verdict"].get("error", "").startswith(DISPLAY_ERROR)]
     rows = [r for r in rows if not r["verdict"].get("error")]
     base = {
         (r["sample"]["book"], r["sample"]["page"]): _classes(r)
         for r in rows
         if r["sample"]["kind"] == "base"
     }
-    out: dict = {"calls": len(rows)}
+    out: dict = {"calls": len(rows), "display_errors": len(display)}
     # мутации
     mut: dict[str, Counter] = defaultdict(Counter)
     orders: dict[str, Counter] = defaultdict(Counter)  # перекос порядка картинок

@@ -10,7 +10,9 @@
   справочного набора с бедой и без неё по эталону, места утверждений и случайные страницы.
   Источник пар — полный замер судьи (`~/books/judge/runs/full-*.json`), случайные страницы
   судья смотрит заново. Место книги — тот же кусок HTML, который судья видит снимком
-  (`judge.Renderer.place_html`), страница PDF — картинкой (`pdfview.render_page`). Порядок
+  (`judge.Renderer.place_html`: блоки страницы по карте мест, части с соседних страниц
+  приглушены), страница PDF — картинкой (`pdfview.render_page`). Пара, место которой не
+  прошло проверку показа (`placemap.check_place`), в задание не идёт. Порядок
   перемешан; разметчик не видит, откуда пара и что нашёл судья: это лежит в `key.json`,
   который в сервис не отправляется. В конце задания — 5–8 уже показанных пар ещё раз, без
   предупреждения (повторяемость человека).
@@ -344,12 +346,18 @@ def make(
     pairs: dict[str, dict] = {}
     key: dict[str, dict] = {}
     reports: dict[str, dict[int, set[str]] | None] = {}
+    display_errors: list[dict] = []
     with Renderer() as r:
         for row in picked:
             s = row["sample"]
-            body, blocks, folder = r.place_html(Path(s["fb2"]), s["page"])
-            if not body.strip() or not blocks:
+            body, place, folder = r.place_html(Path(s["pdf"]), Path(s["fb2"]), s["page"])
+            if not body.strip() or not place.blocks:
                 log(f"пропуск: {s['key']} — места в книге нет")
+                continue
+            if not place.check.get("ok", True):
+                # место не совпало со страницей: разметчику его не показываем
+                display_errors.append({"key": s["key"], **place.check})
+                log(f"ошибка показа: {s['key']} — {place.check.get('reason')}")
                 continue
             while (pk := f"{rng.getrandbits(24):06x}") in ids:
                 pass
@@ -410,7 +418,13 @@ def make(
         "pairs": pairs,
     }
     (out / "set.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), "utf-8")
-    hidden = {"seed": seed, "run": str(run_json), "repeats": rep, "pairs": key}
+    hidden = {
+        "seed": seed,
+        "run": str(run_json),
+        "repeats": rep,
+        "pairs": key,
+        "display_errors": display_errors,
+    }
     (out / "key.json").write_text(json.dumps(hidden, ensure_ascii=False, indent=1), "utf-8")
     log(f"задание: {len(pairs)} пар, {len(items)} показов (повторов {n_rep}) → {out}")
     return meta

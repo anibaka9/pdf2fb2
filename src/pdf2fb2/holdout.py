@@ -359,6 +359,9 @@ def run(
                 except Exception as e:  # noqa: BLE001 — страница не отрисовалась
                     verdicts.append({"page": p, "error": f"render: {type(e).__name__}"})
                     continue
+                if not pair.check.get("ok", True):  # показ не совпал со страницей — не судим
+                    verdicts.append({"page": p, "error": f"показ: {pair.check.get('reason')}"})
+                    continue
                 near = "\n".join(texts[i] for i in (p - 2, p - 1, p) if 0 <= i < len(texts))
                 v = jg.judge_pair(client, pair, pdf.stem, near, classes)
                 spent += v.cost

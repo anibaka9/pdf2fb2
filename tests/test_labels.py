@@ -11,11 +11,9 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 from test_judge import _browser_ok
-from test_reader import paged_book
 
 from pdf2fb2 import defects
 from pdf2fb2 import labels as lb
-from pdf2fb2.fb2 import write
 from pdf2fb2.service import Store, Worker, make_handler
 
 REPORT = """# Отчёт проверок: ⚠️
@@ -278,20 +276,14 @@ def test_verdicts_and_catalog_update(tmp_path):
 
 @pytest.mark.skipif(not _browser_ok(), reason="нет playwright/chromium (extra lab)")
 def test_make_set_from_run(tmp_path):
-    import pymupdf
+    from test_placemap import paged_files
 
-    fb2 = tmp_path / "b.fb2"
-    write(paged_book(), fb2)
-    pdf = tmp_path / "b.pdf"
-    d = pymupdf.open()
-    for i in range(5):
-        d.new_page().insert_text((72, 72), f"Страница {i + 1}", fontname="helv")
-    d.save(pdf)
+    fb2, pdf, (a, b1, b2, c, d1, d2, e) = paged_files(tmp_path)
     rows = []
     for kind, page, truth, got in [
         ("mut", 1, ["P1"], ["P1"]),
-        ("base", 3, [], ["S1"]),
-        ("ref", 5, ["broken"], []),
+        ("base", 2, [], ["S1"]),
+        ("ref", 3, ["broken"], []),
     ]:
         r = _row(kind, "b", page, truth, got)
         r["sample"].update(pdf=str(pdf), fb2=str(fb2))
@@ -308,11 +300,12 @@ def test_make_set_from_run(tmp_path):
     assert by_kind["base"]["judge"] == ["S1"]
     pk = next(p for p, k in key.items() if k["kind"] == "mut")
     place = (out / meta["pairs"][pk]["place"]).read_text("utf-8")
-    assert "Длинный абзац" in place and "Текст сноски." in place
+    assert a[:20] in place and b1[:20] in place and "judge-next" in place  # стр. 1
     assert (out / meta["pairs"][pk]["image"]).stat().st_size > 100
-    # картинка книги (стр. 3) скопирована под именем пары
+    # картинка книги (стр. 2) скопирована под именем пары; сноска — под местом
     pk3 = next(p for p, k in key.items() if k["kind"] == "base")
     place3 = (out / meta["pairs"][pk3]["place"]).read_text("utf-8")
+    assert "Footnote text of page two." in place3 and "judge-prev" in place3
     assert f'src="img/{pk3}-img1.png"' in place3 and (out / "img" / f"{pk3}-img1.png").exists()
     # то, что в сервис, не выдаёт источник пары
     blob = (out / "set.json").read_text("utf-8")

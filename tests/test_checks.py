@@ -133,3 +133,84 @@ def test_report_explains_every_check(book_pdf):
     src = (Path(checks.__file__).parent / "pipeline.py").read_text(encoding="utf-8")
     for name in re.findall(r'checks\.Check\(\s*"([^"]+)"', src):
         assert name in checks.EXPLAIN, name
+
+
+def _shape_book(texts, cites=()):
+    from pdf2fb2.book import Cite
+
+    content = [para(t, f"p0000l{i:03d}") for i, t in enumerate(texts)]
+    if cites:
+        content.append(Cite([para(t, f"p0001l{i:03d}") for i, t in enumerate(cites)]))
+    return Book("t", "en", sections=[Section(title=[para("Book")], content=content)])
+
+
+FULL = "This is a complete sentence that is long enough to be counted here."
+
+
+def test_shape_counts_page_marks_and_sup_marks():
+    """Абзац, кончающийся меткой страницы оригинала «[241]» или надстрочной цифрой после
+    слова, оборван: раньше «]» и цифра считались концом предложения (holdout4, Dent)."""
+    from pdf2fb2.book import Styled
+
+    texts = [FULL] * 14
+    for _ in range(3):
+        texts += ["…two prepossessing young ladies of [241]", "appearance and manners. " + FULL]
+    # подпись со ссылкой, следующий абзац с прописной, — не обрыв
+    texts += ["Figure 3. Problems of research level by year. Data: Epoch AI [14]", FULL]
+    book = _shape_book(texts)
+    sup = Para(
+        [Text("he worked a lot on the second edition of the book"), Styled("sup", [Text("2")])]
+    )
+    sup.sources = ["p0002l000"]
+    book.sections[0].content += [sup] * 3
+    c = checks.check_shape(book)
+    assert c.numbers["broken_marks"] == 3 and c.numbers["broken_sup"] == 3, c
+    assert c.status == checks.WARN  # 6 из 25
+
+
+def test_shape_reports_cite_paragraphs_separately():
+    cites = ["the struggles of the urban poor and the growing anger among the"] * 16 + [FULL] * 8
+    c = checks.check_shape(_shape_book([FULL] * 25, cites))
+    assert c.numbers["broken"] == 0
+    # первый абзац врезки — шапка, он не считается
+    assert c.numbers["inner"] == 23 and c.numbers["broken_inner"] > 0.6
+    assert c.status == checks.WARN and "во врезках" in c.summary
+
+
+def test_notes_warns_on_unlinked_sup_marks():
+    """0 сносок при надстрочных цифрах после слов — сноски не распознаны (Успенский)."""
+    from pdf2fb2.book import Styled
+
+    ps = []
+    for i in range(6):
+        p = Para(
+            [Text("secretary of «Kommunist»"), Styled("sup", [Text(str(i + 1))]), Text(" then")]
+        )
+        p.sources = [f"p0000l{i:03d}"]
+        ps.append(p)
+    # степень после одной буквы — не метка
+    x2 = Para([Text("the square x"), Styled("sup", [Text("2")])], ["p0001l000"])
+    book = Book("t", "en", sections=[Section(title=[para("Book")], content=ps + [x2])])
+    c = checks.check_notes(book)
+    assert c.numbers["sup_marks"] == 6
+    assert c.status == checks.WARN and "не распознаны" in c.summary
+
+
+def test_headers_repeated_leak_warns():
+    """Один и тот же колонтитул 5 раз в тексте — ⚠️, даже если это меньше 5% страниц."""
+    from pdf2fb2.extract import HEADER
+
+    doc = _doc("Access for free at openstax.org", "body text")
+    doc.lines[0].role = HEADER
+    doc.pages = [Page(i, 100, 100) for i in range(400)]
+    # строка на месте колонтитула (та же высота), не выброшенная как колонтитул
+    leak = [para("Access for free at openstax.org", "p0000l000") for _ in range(5)]
+    book = Book("t", "en", sections=[Section(title=[para("Book")], content=leak)])
+    c = checks.check_headers(doc, book)
+    assert c.status == checks.WARN and "5 раз" in c.details[0], c
+    c = checks.check_headers(doc, Book("t", "en", sections=[Section(content=leak[:4])]))
+    assert c.status == checks.OK
+    # заголовок раздела с тем же текстом посреди страницы — не колонтитул
+    elsewhere = [para("Access for free at openstax.org", "p0000l001") for _ in range(5)]
+    c = checks.check_headers(doc, Book("t", "en", sections=[Section(content=elsewhere)]))
+    assert c.status == checks.OK, c

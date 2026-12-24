@@ -34,6 +34,9 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "extra": ("лишний текст", False),
     "broken": ("абзацы оборваны", False),
     "hyphen": ("абзацы с переносом", False),
+    "broken_inner": ("врезки и стихи оборваны", False),
+    "broken_marks": ("оборваны на метке страницы", False),
+    "broken_sup": ("оборваны на надстрочной цифре", False),
     "headings": ("заголовков", None),
     "depth": ("глубина", None),
     "struct_matched": ("пунктов источника найдено", True),
@@ -50,6 +53,7 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "note_refs": ("ссылок на сноски", None),
     "notes_dangling": ("ссылок без сноски", False),
     "notes_orphan": ("сносок без ссылки", False),
+    "sup_marks": ("надстрочных цифр без ссылки", False),
     "tables": ("таблиц", None),
     "images": ("рисунков", None),
     "formulas": ("формул", None),
@@ -137,6 +141,9 @@ def summarize(report: dict) -> dict:
         "extra": m.get("extra"),
         "broken": num("форма абзацев", "broken"),
         "hyphen": num("форма абзацев", "hyphen"),
+        "broken_inner": num("форма абзацев", "broken_inner"),
+        "broken_marks": num("форма абзацев", "broken_marks"),
+        "broken_sup": num("форма абзацев", "broken_sup"),
         "headings": num("структура", "headings"),
         "depth": num("структура", "depth"),
         "struct_source": num("структура", "source"),
@@ -149,6 +156,7 @@ def summarize(report: dict) -> dict:
         "note_refs": num("сноски", "refs"),
         "notes_dangling": num("сноски", "dangling"),
         "notes_orphan": num("сноски", "orphan"),
+        "sup_marks": num("сноски", "sup_marks"),
         "tables": m.get("blocks_table"),
         "images": m.get("blocks_image"),
         "formulas": m.get("blocks_formula"),
@@ -290,10 +298,13 @@ def previous(
     return max(main or cands)[1]
 
 
+PERCENT = ("coverage", "extra", "broken", "hyphen", "broken_inner")
+
+
 def _fmt(key: str, v, precise: bool = False) -> str:
     if v is None:
         return "—"
-    if key in ("coverage", "extra", "broken", "hyphen") or key.startswith("outline_"):
+    if key in PERCENT or key.startswith("outline_"):
         if precise:
             return f"{v:.3%}"
         return f"{v:.2%}" if key in ("coverage", "extra") else f"{v:.0%}"

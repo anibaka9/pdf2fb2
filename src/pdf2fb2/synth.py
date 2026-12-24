@@ -1055,8 +1055,7 @@ class Setter:
                     page.draw_line((op[1], op[2]), (op[3], op[4]), color=(0, 0, 0), width=0.4)
             tw.write_text(page)
         out.parent.mkdir(parents=True, exist_ok=True)
-        doc.set_metadata({"producer": "pdf2fb2 synth", "creator": "pdf2fb2 synth"})
-        doc.save(out, garbage=3, deflate=True)
+        synthscan.save_fixed(doc, out)
 
 
 # --- сборка документа ---------------------------------------------------------------------
@@ -1191,6 +1190,9 @@ def gold_of(items: list[Item], S: Setter, rc: dict) -> dict:
         if it.kind == "h":
             for part in it.parts:
                 blocks.append({"k": "h", "level": it.level, "text": part, "page": it.page})
+                if it.level == 1 and not it.newpage:
+                    # название книги на титуле: заголовком быть может, но не обязано
+                    blocks[-1]["opt"] = True
             if len(it.parts) > 1:
                 traps.append(
                     {

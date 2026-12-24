@@ -80,6 +80,15 @@ def oldstyle_font(src: Path, dst: Path, pua: int = 0xF630) -> Path:
     return dst
 
 
+def save_fixed(doc: pymupdf.Document, out: Path) -> None:
+    """Сохранить PDF побайтно одинаково при том же сиде: без дат и случайного id."""
+    d = "D:20240101000000"
+    doc.set_metadata(
+        {"producer": "pdf2fb2 synth", "creator": "pdf2fb2 synth", "creationDate": d, "modDate": d}
+    )
+    doc.save(out, garbage=3, deflate=True, no_new_id=True)
+
+
 def to_pua(s: str, pua: int) -> str:
     return "".join(chr(pua + ord(c) - 48) if "0" <= c <= "9" else c for c in s)
 
@@ -145,11 +154,13 @@ def _page_image(page: pymupdf.Page, dpi: int, angle: float, rng: random.Random) 
     im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     im = im.rotate(angle, resample=Image.BICUBIC, fillcolor=250)
     # бумага: шум, крапины, лёгкое размытие, контраст как у ксерокопии
-    noise = Image.effect_noise(im.size, 22).point(lambda v: v - 128)
+    # шум от сида (effect_noise PIL берёт общий генератор — скан не повторялся бы)
+    noise = Image.frombytes("L", im.size, rng.randbytes(im.size[0] * im.size[1]))
+    noise = noise.point(lambda v: 128 + (v - 128) * 40 // 128)
     im = Image.eval(im, lambda v: v)
     from PIL import ImageChops
 
-    im = ImageChops.add(im, noise, scale=1.0, offset=0)
+    im = ImageChops.add(im, noise, scale=1.0, offset=-128)
     w, h = im.size
     px = im.load()
     for _ in range(int(w * h / 4000)):
@@ -225,7 +236,7 @@ def scanify(
                 i += 1
         tw.write_text(np_, render_mode=3)
     out.parent.mkdir(parents=True, exist_ok=True)
-    dst.save(out, garbage=3, deflate=True)
+    save_fixed(dst, out)
     return info
 
 

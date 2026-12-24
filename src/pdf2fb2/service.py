@@ -61,6 +61,10 @@ class JobInfo:
     done: int = 0
     total: int = 0
     eta: float = -1
+    # пересборка готовой книги новой версией конвейера: прежние FB2 и отчёт остаются
+    # доступны, пока не готовы новые; `before` — итог проверок прежней сборки
+    rebuild: bool = False
+    before: str = ""
 
 
 class Store:
@@ -135,6 +139,37 @@ class Store:
             return {"pages": pdfview.page_sizes(pdf)}
         except Exception:  # noqa: BLE001 — без PDF рядом книга всё равно читается
             return None
+
+    def has_book(self, job: JobInfo) -> bool:
+        """Есть что читать: книга готова или собрана прежде и сейчас пересобирается."""
+        if job.status == "done":
+            return True
+        return (
+            self.path("books", job.id, ".fb2").exists()
+            and self.path("books", job.id, ".report.md").exists()
+        )
+
+    def rebuild(self, job_id: str) -> JobInfo | None:
+        """Поставить собранную (или упавшую) книгу в очередь заново: тот же PDF, новый код.
+        Кэш разметки и OCR берётся по версии (`EXTRACT_VERSION`), ответы моделей — из общего
+        кэша, остальные этапы считаются заново. Идущее или ждущее задание не трогаем."""
+        if not self.path("inbox", job_id, ".pdf").exists():
+            return None
+        has_fb2 = self.path("books", job_id, ".fb2").exists()
+        with self.lock:
+            job = self.get(job_id)
+            if job is None or job.status not in ("done", "failed"):
+                return None
+            job.rebuild = has_fb2
+            job.before = job.report if job.status == "done" else job.before
+            job.status, job.error, job.stage = "queued", "", ""
+            job.done = job.total = 0
+            job.eta = -1
+            p = self.path("jobs", job.id, ".json")
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(asdict(job), ensure_ascii=False, indent=1), "utf-8")
+            tmp.replace(p)
+            return job
 
     def all(self) -> list[JobInfo]:
         jobs = [
@@ -290,6 +325,7 @@ class Worker(threading.Thread):
             finished=_now(),
             stage="",
             eta=-1,
+            rebuild=False,
         )
 
 
@@ -308,11 +344,12 @@ td, th {{ text-align: left; padding: .35em .5em; border-bottom: 1px solid #ddd; 
 progress {{ width: 12em; }}
 #drop {{ border: 2px dashed #aaa; border-radius: 8px; padding: 1.5em; text-align: center; margin: 1em 0; }}
 #drop.over {{ border-color: #36c; background: #f3f7ff; }}
+button.link {{ background: none; border: none; padding: 0; color: #36c; font: inherit; cursor: pointer; text-decoration: underline; }}
 </style></head><body>
 <h1>PDF → FB2</h1>
 <div id="drop">Перетащите PDF сюда или <input type="file" id="file" accept=".pdf,application/pdf" multiple>
 <div id="msg" class="muted"></div></div>
-<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{labels}</p>
+<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{labels}{rebuild_all}</p>
 <table><tr><th>Книга</th><th>Статус</th><th></th></tr>
 {rows}
 </table>
@@ -327,6 +364,14 @@ async function send(files) {{
   }}
   setTimeout(() => location.reload(), 500);
 }}
+async function rebuild(btn, id) {{
+  const all = !id;
+  if (all && !confirm('Пересобрать все готовые книги текущей версией?')) return;
+  btn.disabled = true;
+  const r = await fetch(all ? 'api/rebuild' : 'api/rebuild/' + id, {{method: 'POST'}});
+  if (!r.ok) {{ alert('Не вышло: ' + await r.text()); btn.disabled = false; return; }}
+  location.reload();
+}}
 document.getElementById('file').onchange = e => send(e.target.files);
 const drop = document.getElementById('drop');
 drop.ondragover = e => {{ e.preventDefault(); drop.classList.add('over'); }};
@@ -339,7 +384,7 @@ STATUS = {"queued": "в очереди", "running": "идёт…", "done": "го
 REPORT = {"ok": "✅", "warn": "⚠️", "fail": "❌"}
 
 
-def _row(j: JobInfo) -> str:
+def _row(j: JobInfo, has_book: bool = False) -> str:
     e = html.escape
     name = e(j.title or j.name)
     sub = e(j.authors) if j.authors else e(j.name) if j.title else ""
@@ -348,17 +393,26 @@ def _row(j: JobInfo) -> str:
         status = f"идёт: {e(progress_text(j.stage, j.done, j.total, j.eta))}"
         if j.total:
             status += f"<br><progress value={j.done} max={j.total}></progress>"
-    if j.status == "done":
-        status = f"{REPORT.get(j.report, '')} {status} <span class=muted>{j.seconds:.0f} с</span>"
+    links = ""
+    if has_book:
         links = (
             f'<a href="books/{j.id}/read">читать</a> · <a href="books/{j.id}.fb2">FB2</a>'
             f' · <a href="books/{j.id}/report">отчёт</a>'
         )
+    if j.status == "done":
+        status = f"{REPORT.get(j.report, '')} {status} <span class=muted>{j.seconds:.0f} с</span>"
+        if j.before and j.before != j.report:
+            status += f" <span class=muted>(было {REPORT.get(j.before, j.before)})</span>"
     elif j.status == "failed":
         status += f"<br><span class=muted>{e(j.error[:200])}</span>"
-        links = ""
-    else:
-        links = ""
+    elif j.rebuild:
+        status += " <span class=muted>(пересборка; пока — прежняя версия)</span>"
+    if j.status in ("done", "failed"):
+        btn = (
+            f"<button class=link onclick=\"rebuild(this, '{j.id}')\""
+            ' title="собрать заново текущей версией">пересобрать</button>'
+        )
+        links = f"{links} · {btn}" if links else btn
     return f"<tr><td>{name}<br><span class=muted>{sub}</span></td><td>{status}</td><td>{links}</td></tr>"
 
 
@@ -367,8 +421,6 @@ def _opds(jobs: list[JobInfo]) -> str:
     e = html.escape
     entries = []
     for j in jobs:
-        if j.status != "done":
-            continue
         authors = "".join(
             f"<author><name>{e(a.strip())}</name></author>"
             for a in j.authors.split(",")
@@ -435,11 +487,15 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 jobs = store.all()
                 busy = any(j.status in ("queued", "running") for j in jobs)
                 page = PAGE.format(
-                    rows="\n".join(_row(j) for j in jobs)
+                    rows="\n".join(_row(j, store.has_book(j)) for j in jobs)
                     or "<tr><td colspan=3 class=muted>пока пусто</td></tr>",
                     refresh="setTimeout(() => location.reload(), 5000);" if busy else "",
                     labels=' · <a href="label/">разметка</a>'
                     if any((store.root / "labels").glob("*/set.json"))
+                    else "",
+                    rebuild_all=' · <button class=link onclick="rebuild(this)">'
+                    "пересобрать все</button>"
+                    if any(j.status in ("done", "failed") for j in jobs)
                     else "",
                 )
                 return self._send(200, page, "text/html; charset=utf-8")
@@ -449,13 +505,13 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             if path == "/opds":
                 return self._send(
                     200,
-                    _opds(store.all()),
+                    _opds([j for j in store.all() if store.has_book(j)]),
                     "application/atom+xml;profile=opds-catalog;charset=utf-8",
                 )
             m = re.fullmatch(r"/books/([0-9a-f]{16})\.(fb2|report)", path)
             if m:
                 job = store.get(m[1])
-                if job is None or job.status != "done":
+                if job is None or not store.has_book(job):
                     return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
                 if m[2] == "fb2":
                     data = store.path("books", job.id, ".fb2").read_bytes()
@@ -480,7 +536,7 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             from pdf2fb2 import reader
 
             job = store.get(job_id)
-            if job is None or job.status != "done":
+            if job is None or not store.has_book(job):
                 return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
             if what == "fb2":
                 return self._send(302, "", "text/plain", {"Location": f"../{job_id}.fb2"})
@@ -596,10 +652,36 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             cache = {"Cache-Control": "max-age=31536000, immutable"}
             return self._send(200, img.read_bytes(), ctype, cache)
 
+        def _rebuild(self, path: str) -> None:
+            """Пересборка новой версией: `api/rebuild/<id>` — одна книга, `api/rebuild` — все
+            готовые и упавшие. Ответ — список поставленных в очередь."""
+            m = re.fullmatch(r"/api/rebuild(?:/([0-9a-f]{16}))?", path)
+            if m is None:
+                return self._send(404, "не найдено", "text/plain; charset=utf-8")
+            if m[1]:
+                if store.get(m[1]) is None:
+                    return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
+                ids = [m[1]]
+            else:  # старые — первыми, как при загрузке
+                ids = [j.id for j in sorted(store.all(), key=lambda j: j.added)]
+            queued = []
+            for job_id in ids:
+                job = store.rebuild(job_id)
+                if job is not None:
+                    worker.submit(job_id)
+                    queued.append(job_id)
+            if m[1] and not queued:
+                return self._send(
+                    409, "книга уже в очереди или нет PDF", "text/plain; charset=utf-8"
+                )
+            return self._send(202, json.dumps({"queued": queued}), "application/json")
+
         def do_POST(self) -> None:  # noqa: N802
             path = urllib.parse.urlsplit(self.path).path
             if path.startswith(("/api/labels/", "/label/")):
                 return self._label_post(path)
+            if path == "/api/rebuild" or path.startswith("/api/rebuild/"):
+                return self._rebuild(path)
             if path != "/api/upload":
                 return self._send(404, "не найдено", "text/plain; charset=utf-8")
             size = int(self.headers.get("Content-Length") or 0)

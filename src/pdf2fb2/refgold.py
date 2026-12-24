@@ -6,9 +6,10 @@ HTML вычитанных страниц Викитеки) → последов�
 абзац, `v` строка стиха (или строка, разорванная `<br>`), `q` абзац цитаты, `li` пункт
 списка, `td` ячейка таблицы, `cap` подпись, `code` код. `opt: true` — служебный блок
 (шапка и лицензия Gutenberg): в PDF он может быть, а может и не быть — его наличие в книге
-не ошибка, а отсутствие не потеря. Сноски — отдельным списком `notes`: текст и место
-ссылки (номер блока и позиция в его тексте). Формулы, картинки, ссылки на номера страниц
-и библиографию — пропуск (их текста в эталоне нет).
+не ошибка, а отсутствие не потеря. `dm` — места выключных формул в тексте блока
+(книга вправе разорвать там абзац: формула в FB2 — отдельный блок). Сноски — отдельным
+списком `notes`: текст и место ссылки (номер блока и позиция в его тексте). Формулы,
+картинки, ссылки на номера страниц и библиографию — пропуск (их текста в эталоне нет).
 
 Файл эталона — `~/books/reference/gold/<имя PDF>.json`, оценка книги по нему —
 `refeval.py`, как собран набор — `docs/evals.md`, разд. 9.
@@ -30,6 +31,7 @@ _PG_END = re.compile(
     re.I,
 )
 _DROP_SPAN = {"pagenum", "tei-pb", "pageno", "pagenumber", "pgnum"}
+_DISPLAY = "\x00display"  # место выключной формулы в тексте блока
 _VERSE_DIV = {"poem", "stanza", "tei-lg", "verse", "poetry"}
 
 
@@ -57,6 +59,8 @@ def run_pandoc(src: Path, fmt: str, replace: list | None = None) -> dict:
         return _pandoc(_to_utf8(data), fmt, src)
     if fmt == "latex":
         tex = data.decode("utf-8", "replace")
+        # apacite: \cite<e.g.>{…} — pandoc теряет весь абзац
+        tex = re.sub(r"\\(cite[a-zA-Z]*)<[^>]*>", r"\\\1", tex)
         withbbl = _inline_bbl(tex, src.parent)
         if withbbl != tex:
             try:
@@ -168,6 +172,8 @@ class _Walker:
                 out.append(c[1])
             elif t == "Math":
                 self.math += 1
+                if c[0].get("t") == "DisplayMath":  # граница абзаца тут не ошибка
+                    refs.append((len("".join(out)), _DISPLAY))
                 out.append(" ")
             elif t in ("RawInline", "Image"):
                 pass
@@ -220,7 +226,9 @@ class _Walker:
             # позиция в тексте после схлопывания пробелов — по числу символов до неё
             prefix = " ".join(text[:pos].split())
             off = min(len(prefix), len(clean))
-            if isinstance(note, list):  # сноска LaTeX: блоки прямо здесь
+            if note == _DISPLAY:
+                b.setdefault("dm", []).append(off)
+            elif isinstance(note, list):  # сноска LaTeX: блоки прямо здесь
                 ntext = self.text_of(note)
                 self.notes.append({"text": ntext, "block": i, "offset": off})
             else:

@@ -27,7 +27,7 @@ import json
 import re
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -130,6 +130,7 @@ class Side:
     tokens: list[str]
     starts: set[int]  # индексы слов, с которых начинается блок
     opt: list[bool]  # слово служебного блока (только у эталона)
+    soft: set[int] = field(default_factory=set)  # после выключной формулы: граница не в счёт
 
 
 def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
@@ -138,11 +139,14 @@ def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
     opt: list[bool] = []
     block_start: list[int] = []
     heads: list[tuple[int, str]] = []
+    soft: set[int] = set()
     for b in gold["blocks"]:
         block_start.append(len(tokens))
         t = toks(b["text"])
         if t:
             starts.add(len(tokens))
+        for off in b.get("dm", []):
+            soft.add(len(tokens) + len(toks(b["text"][:off])))
         tokens += t
         opt += [bool(b.get("opt"))] * len(t)
         if b["k"] == "h" and not b.get("opt") and b["text"].strip():
@@ -152,7 +156,7 @@ def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
         bi = n["block"]
         before = len(toks(gold["blocks"][bi]["text"][: n["offset"]]))
         notes.append({"tokens": toks(n["text"]), "anchor": block_start[bi] + before - 1})
-    return Side(tokens, starts, opt), notes, heads
+    return Side(tokens, starts, opt, soft), notes, heads
 
 
 def book_side(fb2: Path) -> tuple[Side, list[dict]]:
@@ -256,6 +260,8 @@ def para_metrics(g: Side, b: Side, pairs: list[tuple[int, int]]) -> dict:
     for (i0, j0), (i1, j1) in zip(pairs, pairs[1:], strict=False):
         if i1 != i0 + 1 and j1 != j0 + 1:
             continue
+        if g.soft and any(x in g.soft for x in range(i0 + 1, min(i1, i0 + 50) + 1)):
+            continue  # выключная формула: абзац в книге вправе прерваться
         in_g = any_start(gs, i0, i1)
         in_b = any_start(bs, j0, j1)
         if in_g and in_b:

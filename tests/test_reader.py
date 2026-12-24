@@ -71,7 +71,8 @@ def test_render_html(tmp_path):
     assert doc.xpath("//img/@src") == ["img/img1.png"]
     assert doc.xpath("//img/@width") == ["1"] and doc.xpath("//img/@height") == ["1"]
     assert (out / "img" / "img1.png").read_bytes() == PNG
-    assert "<script" not in page
+    # без карты мест — только вычитка, без «PDF рядом»
+    assert page.count("<script") == 1 and 'id="notebtn"' in page and "pdfbtn" not in page
 
 
 def test_render_sample(tmp_path):

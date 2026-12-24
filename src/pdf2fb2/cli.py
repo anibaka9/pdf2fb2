@@ -152,6 +152,26 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument(
         "--update-catalog", action="store_true", help="score: записать итог в поле judge каталога"
     )
+    rn = sub.add_parser(
+        "review-notes",
+        help="вычитка человеком: задание, замечания, раскладка по классам, замер (evals.md)",
+    )
+    rn.add_argument("action", choices=["make", "push", "pull", "classify", "score"])
+    rn.add_argument("folder", type=Path, help="папка задания (имя папки — имя задания)")
+    rn.add_argument(
+        "--data",
+        type=Path,
+        default=Path("/srv/pdf2fb2/data"),
+        help="данные сервиса, где лежат книги задания (читаются, не пишутся)",
+    )
+    rn.add_argument("--seed", type=int, default=2026122415)
+    rn.add_argument("--no-judge", action="store_true", help="make: без судьи на страницах")
+    rn.add_argument(
+        "--server",
+        default=os.environ.get("PDF2FB2_URL", "http://localhost:8080/pdf2fb2/"),
+        help="push/pull: адрес сервиса (или $PDF2FB2_URL)",
+    )
+    rn.add_argument("--json", type=Path, help="score: записать итог в JSON")
     submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
     submit.add_argument("pdf", type=Path)
     submit.add_argument(
@@ -387,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "label-set":
         return _label_set(args)
+    if args.command == "review-notes":
+        return _review_notes(args)
     if args.command == "submit":
         from pdf2fb2.client import submit as send
 
@@ -397,6 +419,30 @@ def main(argv: list[str] | None = None) -> int:
         run(args.data, args.host, args.port, llm=not args.no_llm)
         return 0
     return 2
+
+
+def _review_notes(args) -> int:
+    from pdf2fb2 import notes as nt
+
+    folder = args.folder.expanduser()
+    data = args.data.expanduser()
+    if args.action == "make":
+        nt.make(folder, data, seed=args.seed, judge=not args.no_judge)
+    elif args.action == "push":
+        print("вычитка:", nt.push(folder, args.server))
+    elif args.action == "pull":
+        print("замечания:", nt.pull(folder, args.server))
+    elif args.action == "classify":
+        items = nt.classify(folder, data)
+        q = sum(nt.is_question(x) or bool(x.get("error")) for x in items)
+        cost = sum(x.get("cost", 0) for x in items)
+        print(f"разложено {len(items)}, спорных {q}, ${cost:.3f}: {folder / 'questions.md'}")
+    else:
+        res = nt.score(folder)
+        print(nt.render(res))
+        if args.json:
+            args.json.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+    return 0
 
 
 def _label_set(args) -> int:

@@ -12,6 +12,9 @@
     work/                кэш этапов конвейера
     labels/<задание>/    разметка человеком для калибровки судьи (`labels.py`): пары,
                          картинки, labels.json — отметки
+    notes/<id>.json      вычитка (`notes.py`): замечания человека к книге, просмотренные
+                         страницы PDF
+    review/<имя>.json    задание вычитки: книги и страницы
 """
 
 from __future__ import annotations
@@ -349,7 +352,7 @@ button.link {{ background: none; border: none; padding: 0; color: #36c; font: in
 <h1>PDF → FB2</h1>
 <div id="drop">Перетащите PDF сюда или <input type="file" id="file" accept=".pdf,application/pdf" multiple>
 <div id="msg" class="muted"></div></div>
-<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{labels}{rebuild_all}</p>
+<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{review}{labels}{rebuild_all}</p>
 <table><tr><th>Книга</th><th>Статус</th><th></th></tr>
 {rows}
 </table>
@@ -490,6 +493,9 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                     rows="\n".join(_row(j, store.has_book(j)) for j in jobs)
                     or "<tr><td colspan=3 class=muted>пока пусто</td></tr>",
                     refresh="setTimeout(() => location.reload(), 5000);" if busy else "",
+                    review=' · <a href="review/">вычитка</a>'
+                    if any((store.root / "review").glob("*.json"))
+                    else "",
                     labels=' · <a href="label/">разметка</a>'
                     if any((store.root / "labels").glob("*/set.json"))
                     else "",
@@ -522,6 +528,18 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 return self._send(200, rep, "text/plain; charset=utf-8")
             if path == "/label" or path.startswith("/label/"):
                 return self._label_get(path)
+            if path == "/review" or path.startswith("/review/"):
+                return self._review_get(path)
+            m = re.fullmatch(r"/books/([0-9a-f]{16})/notes\.json", path)
+            if m:
+                from pdf2fb2 import notes
+
+                if store.get(m[1]) is None:
+                    return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
+                body = json.dumps(notes.book_state(store.root, m[1]), ensure_ascii=False)
+                return self._send(
+                    200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store"}
+                )
             m = re.fullmatch(
                 r"/books/([0-9a-f]{16})/(read|report|report\.md|fb2|pages\.json|img/[\w.\-]+"
                 r"|pdf/\d{1,5}/\d{1,4})",
@@ -610,6 +628,57 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
             return self._send(200, f.read_bytes(), ctype, {"Cache-Control": "max-age=86400"})
 
+        def _review_get(self, path: str) -> None:
+            """Вычитка (`notes.py`): `review/` — задания, `review/<имя>/` — книги и страницы
+            задания со ссылками «читать с этого места», `review/<имя>/notes.json` — замечания."""
+            from pdf2fb2 import notes
+
+            if path == "/review":
+                return self._send(302, "", "text/plain", {"Location": "review/"})
+            if path == "/review/":
+                return self._send(200, notes.index_html(store.root), "text/html; charset=utf-8")
+            m = re.fullmatch(r"/review/([\w\-]{1,64})(/|/notes\.json)?", path)
+            task = notes.load_task(store.root, m[1]) if m else None
+            if task is None:
+                return self._send(404, "нет такого задания", "text/plain; charset=utf-8")
+            if not m[2]:
+                return self._send(302, "", "text/plain", {"Location": f"{m[1]}/"})
+            if m[2] == "/notes.json":
+                body = json.dumps(notes.export(store.root, m[1]), ensure_ascii=False, indent=1)
+                return self._send(
+                    200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store"}
+                )
+            page = notes.task_html(store.root, task)
+            return self._send(200, page, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+
+        def _notes_post(self, path: str) -> None:
+            """`books/<id>/notes` — замечание (сохранить, удалить, страница просмотрена);
+            `api/review/<имя>` — загрузить задание вычитки (JSON из `notes.make`)."""
+            from pdf2fb2 import notes
+
+            size = int(self.headers.get("Content-Length") or 0)
+            if size <= 0 or size > 1 << 20:
+                return self._send(413, "пусто или больше 1 МБ", "text/plain; charset=utf-8")
+            try:
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError("ждали объект JSON")
+                m = re.fullmatch(r"/api/review/([\w\-]{1,64})", path)
+                if m:
+                    for b in data.get("books") or []:
+                        if store.get(str(b.get("id"))) is None:
+                            raise ValueError(f"книги {b.get('id')} нет в сервисе")
+                    task = notes.save_task(store.root, m[1], data)
+                    body = {"url": f"review/{m[1]}/", "books": len(task["books"])}
+                    return self._send(201, json.dumps(body), "application/json")
+                m = re.fullmatch(r"/books/([0-9a-f]{16})/notes", path)
+                if m is None or store.get(m[1]) is None:
+                    return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
+                out = notes.apply(store.root, m[1], data)
+            except (ValueError, AttributeError, TypeError) as e:
+                return self._send(400, f"не сохранено: {e}", "text/plain; charset=utf-8")
+            return self._send(200, json.dumps(out, ensure_ascii=False), "application/json")
+
         def _label_post(self, path: str) -> None:
             from pdf2fb2 import labels
 
@@ -680,6 +749,8 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             path = urllib.parse.urlsplit(self.path).path
             if path.startswith(("/api/labels/", "/label/")):
                 return self._label_post(path)
+            if path.startswith("/api/review/") or re.fullmatch(r"/books/[0-9a-f]{16}/notes", path):
+                return self._notes_post(path)
             if path == "/api/rebuild" or path.startswith("/api/rebuild/"):
                 return self._rebuild(path)
             if path != "/api/upload":

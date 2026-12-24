@@ -297,6 +297,40 @@ _CUT = r"""
 """
 
 
+# JS: выделить в месте книги то, к чему замечание человека (`notes.py`): знаки [a, b) блока
+# `data-s` = k красным, без знаков — весь блок рамкой. Метки «с прошлой стр.» не считаются.
+_MARK = r"""
+([k, a, b]) => {
+  const el = document.querySelector(`[data-s="${k}"]`);
+  if (!el) return false;
+  if (a === null || b === null || b <= a) {
+    el.style.outline = '3px solid #e00'; el.style.outlineOffset = '3px';
+    return true;
+  }
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const all = [];
+  while (w.nextNode()) {
+    if (!w.currentNode.parentElement.closest('.judge-mark')) all.push(w.currentNode);
+  }
+  let p = 0;
+  for (const n of all) {
+    const len = n.data.length, x = Math.max(a, p), y = Math.min(b, p + len);
+    if (x < y) {
+      let t = n;
+      if (x > p) t = t.splitText(x - p);
+      if (y < p + len) t.splitText(y - x);
+      const m = document.createElement('span');
+      m.style.cssText = 'background:#ffb0b0;border-bottom:3px solid #e00';
+      t.parentNode.insertBefore(m, t);
+      m.appendChild(t);
+    }
+    p += len;
+  }
+  return true;
+}
+"""
+
+
 @dataclass
 class Place:
     """Место книги для страницы: блоки текста (с пометками частей с соседних страниц),
@@ -395,12 +429,17 @@ class Renderer:
         )
         return pg, Place(res["blocks"], check.to_json(), f"{idx[0]}–{idx[-1]}"), index.parent
 
-    def book_place(self, pdf: Path, fb2: Path, page: int) -> tuple[bytes, Place, bool]:
-        """Снимок места книги для страницы `page`, место (блоки, проверка), обрезан ли."""
+    def book_place(
+        self, pdf: Path, fb2: Path, page: int, mark: tuple | None = None
+    ) -> tuple[bytes, Place, bool]:
+        """Снимок места книги для страницы `page`, место (блоки, проверка), обрезан ли.
+        `mark` — (блок карты мест, начало, конец): выделить место замечания человека."""
         pg, place, _ = self._place(pdf, fb2, page)
         if pg is None:
             return b"", place, False
         try:
+            if mark is not None:
+                pg.evaluate(_MARK, list(mark))
             pg.wait_for_load_state("load")
             height = pg.evaluate("document.documentElement.scrollHeight")
             partial = height > MAX_BOOK_HEIGHT
@@ -427,8 +466,12 @@ class Renderer:
             pg.close()
         return body, place, folder
 
-    def pair(self, pdf: Path, fb2: Path, page: int) -> Pair:
-        png, place, partial = self.book_place(pdf, fb2, page)
+    def book_map(self, pdf: Path, fb2: Path):
+        """Карта мест книги (`placemap.PageMap`), та же, по которой режется место."""
+        return self._book(pdf, fb2)[1]
+
+    def pair(self, pdf: Path, fb2: Path, page: int, mark: tuple | None = None) -> Pair:
+        png, place, partial = self.book_place(pdf, fb2, page, mark)
         numbered = [
             f"b{i} {b[:MAX_BLOCK_CHARS]}" + ("…" if len(b) > MAX_BLOCK_CHARS else "")
             for i, b in enumerate(place.blocks, 1)

@@ -24,7 +24,7 @@ HREF = "{http://www.w3.org/1999/xlink}href"
 _SAFE_ID = re.compile(r"^[\w.\-]+$")
 _PAGE = re.compile(r"^page-(\d+)$")
 _SAFE_HREF = re.compile(r"^(#|https?:|mailto:|ftp:)", re.I)
-VERSION = "3"  # меняется вместе с разметкой — старые страницы перерисовываются
+VERSION = "4"  # меняется вместе с разметкой — старые страницы перерисовываются
 
 CSS = """
 body { font: 18px/1.55 Georgia, 'PT Serif', serif; max-width: 42em; margin: 2em auto;
@@ -84,6 +84,61 @@ PDF_PRELOAD = """<script>if (localStorage.getItem('pdf2fb2.split') === '1') {
   l.href = 'pages.json'; l.crossOrigin = 'anonymous'; document.head.appendChild(l); }</script>"""
 PDF_BUTTON = ' · <button id="pdfbtn" type="button">PDF рядом</button>'
 PDF_JS = (resources.files("pdf2fb2") / "reader_pdf.js").read_text("utf-8")
+
+# Вычитка (`reader_notes.js`, `notes.py`): замечания человека к месту книги — в сервисе.
+NOTES_CSS = """
+#notebtn { font: inherit; color: #06c; background: none; border: 0; padding: 0;
+  cursor: pointer; text-decoration: underline; }
+#rv-bar { display: none; }
+body.review { padding-top: 2.4em; }
+body.review #rv-bar { display: flex; position: fixed; top: 0; left: 0; right: 0; z-index: 30;
+  gap: .45em; align-items: center; padding: .3em .6em; background: #fff;
+  border-bottom: 1px solid #ccc; font: 14px system-ui, sans-serif; white-space: nowrap; }
+#rv-bar button, #rv-sheet button, #rv-list button { font: inherit; padding: .3em .7em;
+  border: 1px solid #bbb; border-radius: 1em; background: #fafafa; color: #222;
+  cursor: pointer; }
+#rv-bar .rv-seen.on, .rv-pgseen.on { background: #bfe5c0; border-color: #3a3; }
+#rv-bar .rv-x { margin-left: auto; }
+.rv-in { color: #b80; }
+@media (max-width: 500px) { body.review #rv-bar { font-size: 13px; gap: .3em; padding: .3em .4em; }
+  #rv-bar button { padding: .3em .5em; } }
+.rv-task { color: #777; }
+@media (min-width: 801px) {
+  body.review.split #pdf { top: 2.4em; height: calc(100vh - 2.4em); } }
+mark.rv { background: #ffb6b670; color: inherit; border-bottom: 2px solid #e06060;
+  cursor: pointer; }
+mark.rv-minor { background: #ffe48a70; border-bottom-color: #d4a800; }
+mark.rv-blocker { background: #ff8a8a90; }
+.rv-el { box-shadow: -6px 0 0 #e06060; }
+#rv-fab { display: none; position: fixed; z-index: 40; font: 15px system-ui, sans-serif;
+  padding: .55em 1em; background: #36c; color: #fff; border: 0; border-radius: 1.5em;
+  box-shadow: 0 2px 6px #0005; }
+#rv-sheet { position: fixed; top: 0; left: 0; right: 0; z-index: 50; max-width: 40em;
+  margin: 0 auto; background: #fff; border-bottom: 3px solid #36c; padding: .6em .8em;
+  font: 15px system-ui, sans-serif; box-shadow: 0 4px 14px #0004; }
+#rv-sheet textarea { width: 100%; box-sizing: border-box; min-height: 4.5em; margin-top: .4em;
+  font: 16px system-ui, sans-serif; }
+.rv-q { font-size: .9em; max-height: 5.5em; overflow: auto; }
+.rv-row { display: flex; gap: .5em; flex-wrap: wrap; margin-top: .45em; align-items: center; }
+#rv-sheet button.on { background: #ffe27a; border-color: #d4a800; }
+#rv-sheet .rv-save { background: #36c; color: #fff; border-color: #36c; }
+.rv-err { color: #c00; font-size: .9em; }
+#rv-list { position: fixed; top: 2.4em; right: 0; z-index: 45; width: min(26em, 100vw);
+  box-sizing: border-box; max-height: 70vh; overflow: auto; background: #fff;
+  border: 1px solid #ccc; box-shadow: 0 4px 14px #0003; padding: .5em .7em;
+  font: 14px system-ui, sans-serif; }
+#rv-list .rv-close { margin-left: auto; }
+.rv-item { padding: .4em 0; border-bottom: 1px solid #eee; cursor: pointer; }
+.muted { color: #777; }
+.pg .rv-pgseen { display: none; position: absolute; bottom: 4px; right: 6px; z-index: 2;
+  font: 12px system-ui, sans-serif; padding: .25em .7em; border: 1px solid #bbb;
+  border-radius: 1em; background: #fffe; cursor: pointer; }
+body.review .pg .rv-pgseen { display: block; }
+body.review .pg.rv-viewed { outline: 3px solid #6c6; }
+body.review .pg.rv-task .pn { color: #b80; font-weight: bold; }
+"""
+NOTES_BUTTON = ' · <button id="notebtn" type="button">вычитка</button>'
+NOTES_JS = (resources.files("pdf2fb2") / "reader_notes.js").read_text("utf-8")
 
 
 def _tag(el) -> str:
@@ -386,14 +441,15 @@ def render(fb2: Path, out_dir: Path, pages: dict | None = None) -> None:
     head = f"""<!DOCTYPE html>
 <html lang="{e(ti.findtext(f"{FB}lang") or "ru") if ti is not None else "ru"}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{e(book_title or "Книга")}</title><style>{CSS}{PDF_CSS if pages else ""}</style>
+<title>{e(book_title or "Книга")}</title><style>{CSS}{PDF_CSS if pages else ""}{NOTES_CSS}</style>
 {PDF_PRELOAD if pages else ""}</head><body>
 <nav class="top"><a href="../../">← все книги</a> · <a href="report">отчёт</a>
- · <a href="fb2">FB2</a>{PDF_BUTTON if pages else ""}</nav>
+ · <a href="fb2">FB2</a>{PDF_BUTTON if pages else ""}{NOTES_BUTTON}</nav>
 <h1 class="book">{e(book_title)}</h1>
 <p class="author" style="text-align:center">{e(", ".join(authors))}</p>
 """
-    tail = f"<script>{PDF_JS}</script>" if pages else ""
+    # вычитка — раньше PDF рядом: `read?review=1` включает и его, до того как он прочтёт настройку
+    tail = f"<script>{NOTES_JS}</script>" + (f"<script>{PDF_JS}</script>" if pages else "")
     (out_dir / "index.html").write_text(head + toc + main + tail + "</body></html>\n", "utf-8")
     if pages:
         (out_dir / "pages.json").write_text(

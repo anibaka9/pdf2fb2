@@ -236,3 +236,21 @@ def test_by_slice_averages(missing):
     assert s["a"]["text_dist"] == pytest.approx(0.2)
     assert s["a"]["para_f1"] == 0.8
     assert s["все"]["books"] == 3
+
+
+def test_bibliography_marker_and_stacked_headings():
+    ast = {
+        "blocks": [
+            H(2, "CHAPTER I"),
+            H(2, "FED UP"),
+            P("Body of the chapter goes here."),
+            H(2, "Introduction"),
+            H(3, "First subsection"),
+            P("More words."),
+            {"t": "Div", "c": [["", ["thebibliography"], []], [P("Smith, A. A book.")]]},
+        ]
+    }
+    g = refgold.from_ast(ast)
+    assert refeval.has_biblio(g)
+    _, _, heads = refeval.gold_side(g)
+    assert heads == [(2, "CHAPTER I / FED UP"), (2, "Introduction"), (3, "First subsection")]

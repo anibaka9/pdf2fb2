@@ -151,8 +151,8 @@ def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
         tokens += t
         opt += [bool(b.get("opt"))] * len(t)
         if b["k"] == "h" and not b.get("opt") and b["text"].strip():
-            # заголовок из двух подряд («CHAPTER I» + «FED UP») — один, как в книге
-            if heads and prev_head:
+            # заголовок из двух подряд одного уровня («CHAPTER I» + «FED UP») — один
+            if heads and prev_head and heads[-1][0] == int(b.get("level", 1)):
                 heads[-1] = (heads[-1][0], heads[-1][1] + " / " + b["text"])
             else:
                 heads.append((int(b.get("level", 1)), b["text"]))

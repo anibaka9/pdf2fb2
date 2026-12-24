@@ -273,7 +273,8 @@ EDGE_ZONE = 0.15  # и не дальше этой доли высоты стра
 RUN_PAGES = 0.05  # строка повторяется у края хотя бы на такой доле страниц (и на 3+)
 RUN_Y = 0.03  # на одной высоте (± доля высоты страницы)
 RUN_GAP = 0.8  # отступ от текста (в высотах строки, медиана) меньше — не колонтитул
-LEAK_MIN = 5  # строк-повторов в тексте книги больше — ⚠️
+LEAK_MIN = 5  # одного повтора в тексте книги столько — ⚠️ (как «колонтитулы»)
+LEAK_ALL = 0.8  # повтор (от 3 строк) в тексте на такой доле своих мест — ⚠️ при любом числе
 
 
 def _rows(lines: list[Line]) -> list[list[Line]]:
@@ -296,10 +297,10 @@ def running_lines(doc: Doc) -> dict[str, list[Line]]:
         if not rows:
             continue
         h = doc.pages[pno].height or 1.0
-        edge = [("top", r) for r in rows[:EDGE_ROWS]]
-        edge += [("bottom", r) for r in rows[-EDGE_ROWS:] if len(rows) > EDGE_ROWS]
-        for side, row in edge:
-            i = rows.index(row)
+        # первые и последние ряды; сторону решает высота (на почти пустой странице ряд
+        # колонтитула может быть и вторым сверху, и последним)
+        for i in sorted({*range(min(EDGE_ROWS, len(rows))), *range(len(rows))[-EDGE_ROWS:]}):
+            row = rows[i]
             top, bottom = min(x.bbox[1] for x in row), max(x.bbox[3] for x in row)
             gaps = [rows[i + 1][0].bbox[1] - bottom] if i + 1 < len(rows) else []
             gaps += [top - max(x.bbox[3] for x in rows[i - 1])] if i > 0 else []
@@ -307,7 +308,8 @@ def running_lines(doc: Doc) -> dict[str, list[Line]]:
                 # отступ от соседней строки в высотах строки: колонтитул стоит особняком
                 gap = min(gaps) / max(ln.bbox[3] - ln.bbox[1], 1.0) if gaps else 9.0
                 y = ln.bbox[1] / h
-                if (side == "top" and y > EDGE_ZONE) or (side == "bottom" and y < 1 - EDGE_ZONE):
+                side = "top" if y <= EDGE_ZONE else "bottom" if y >= 1 - EDGE_ZONE else ""
+                if not side:
                     continue
                 key = norm_key(ln.text)
                 if sum(ch.isalpha() for ch in key) < 4:
@@ -339,7 +341,10 @@ def check_running(doc: Doc, book: Book) -> Check:
     leaked = {k: [ln for ln in lines if ln.id in where] for k, lines in run.items()}
     leaked = {k: v for k, v in leaked.items() if v}
     total = sum(len(v) for v in leaked.values())
-    status = WARN if total > max(LEAK_MIN, 0.02 * len(doc.pages)) else OK
+    # много строк-повторов в тексте — или один повтор в тексте почти везде, где он стоит
+    many = any(len(v) >= LEAK_MIN for v in leaked.values())
+    whole = any(len(v) >= 3 and len(v) >= LEAK_ALL * len(run[k]) for k, v in leaked.items())
+    status = WARN if total > 0.02 * len(doc.pages) and total >= 3 or many or whole else OK
     summary = f"повторов у края страниц {len(run)}, их строк в тексте книги {total}"
     details = [
         f"«{v[0].text.strip()[:60]}» — {len(v)} раз из {len(run[k])}, стр."
@@ -357,6 +362,7 @@ def check_running(doc: Doc, book: Book) -> Check:
 SYMBOLS_DENSITY = 2.0
 SYMBOLS_MIN = 20
 DIACRITICS_DENSITY = 3.0
+SYMBOLS_PUA = 10  # частного использования столько — ⚠️ при любой плотности
 # знак диакритики отдельной буквой между буквами: «f¨ur», «Ив´анов» (TeX)
 _DIACRITIC = re.compile(r"[^\W\d_][¨´ˆ˜¸˘ˇ˙˚˝˛][^\W\d_]")
 
@@ -401,6 +407,8 @@ def check_symbols(book: Book) -> Check:
     density = 1e4 * (total - diacr) / chars if chars else 0.0
     ddens = 1e4 * diacr / chars if chars else 0.0
     bad = total - diacr >= SYMBOLS_MIN and density >= SYMBOLS_DENSITY
+    # символ частного использования не бывает правильным: квадратик в читалке
+    bad = bad or kinds["частного использования"] >= SYMBOLS_PUA
     status = WARN if bad or (diacr >= SYMBOLS_MIN and ddens >= DIACRITICS_DENSITY) else OK
     parts = [f"{k} {n}" for k, n in kinds.most_common()]
     summary = (

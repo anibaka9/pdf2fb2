@@ -37,7 +37,7 @@ STAGE = "judge"
 PDF_WIDTH = 900  # пикселей по ширине страницы PDF
 BOOK_WIDTH = 860  # окно браузера: колонка текста reader.py — 42em × 18px ≈ 760 + поля
 MAX_BOOK_HEIGHT = 4000  # снимок книги длиннее обрезается (судья предупреждён)
-MAX_BLOCK_CHARS = 400  # текста блока в запросе
+MAX_BLOCK_CHARS = 1500  # текста блока в запросе; длиннее — сокращается с «…»
 MAX_FINDINGS = 12
 
 # классы каталога, которые видны на паре «страница PDF — то же место книги». Не видны:
@@ -74,7 +74,8 @@ PROMPT = """{order}
 {classes}
 
 Текст книги этого места, по блокам (# — заголовок, ### — подзаголовок, > — цитата или
-врезка, | — строка таблицы, [сноска] — текст сноски):
+врезка, | — строка таблицы, [сноска] — текст сноски; длинный блок сокращён в конце «…» —
+по сокращению о потере текста не суди, смотри картинку):
 {blocks}
 
 Верни JSON:
@@ -85,6 +86,10 @@ PROMPT = """{order}
   "note": "одно предложение: что не так"}}]}}
 Не больше {max_findings} находок; одна находка на одно место. Если дефектов нет —
 {{"defects": []}}."""
+
+# классы «в книге лишнее»: цитата обязана быть из книги — если она находится только в PDF,
+# находка противоречит сама себе (колонтитул PDF, которого в книге нет)
+IN_BOOK = {"T2", "T5"}
 
 _ORDER = {
     "pdf-first": "Картинка 1 — страница PDF (оригинал). Картинка 2 — то же место в книге.",
@@ -317,7 +322,10 @@ class Renderer:
 
     def pair(self, pdf: Path, fb2: Path, page: int) -> Pair:
         png, blocks, start, partial = self.book_place(fb2, page)
-        numbered = [f"b{i} {b[:MAX_BLOCK_CHARS]}" for i, b in enumerate(blocks, 1)]
+        numbered = [
+            f"b{i} {b[:MAX_BLOCK_CHARS]}" + ("…" if len(b) > MAX_BLOCK_CHARS else "")
+            for i, b in enumerate(blocks, 1)
+        ]
         return Pair(
             page,
             render_pdf_page(pdf, page),
@@ -405,6 +413,9 @@ def verify(
             elif frags:
                 dropped.append(f"{cls}: цитаты нет ни в книге, ни в PDF «{where[:60]}»")
                 continue
+        if cls in IN_BOOK and found == "pdf":
+            dropped.append(f"{cls}: лишнее в книге, а цитата только в PDF «{where[:60]}»")
+            continue
         key = (cls, block or _squash(where)[:30])
         if key in seen:
             continue

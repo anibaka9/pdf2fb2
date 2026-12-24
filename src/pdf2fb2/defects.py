@@ -15,6 +15,7 @@ CATALOG = Path(__file__).resolve().parents[2] / "evals" / "defects.toml"
 
 WEIGHTS = ("blocker", "major", "minor")
 CATCHERS = ("invariant", "witness", "self", "reviewer")
+JUDGE = ("measured", "unfit", "insufficient")
 ID = re.compile(r"^[A-Z]\d+$")
 
 
@@ -28,6 +29,8 @@ class Defect:
     seen: list[dict] = field(default_factory=list)
     # измеренная полнота отчёта по классу (мутации, `mutate.py`): recall, own, date, rev
     measured: dict = field(default_factory=dict)
+    # визуальный судья по классу (`judge.py`): status из JUDGE, note, model, date
+    judge: dict = field(default_factory=dict)
 
 
 class CatalogError(ValueError):
@@ -48,6 +51,7 @@ def load(path: Path = CATALOG) -> dict[str, Defect]:
                 caught=list(d.get("caught", [])),
                 seen=list(d.get("seen", [])),
                 measured=dict(d.get("measured", {})),
+                judge=dict(d.get("judge", {})),
             )
         except KeyError as e:
             raise CatalogError(f"класс №{i}: нет поля {e}") from None
@@ -66,6 +70,9 @@ def load(path: Path = CATALOG) -> dict[str, Defect]:
         m = item.measured
         if m and not (m.get("date") and m.get("rev") and isinstance(m.get("recall"), float | int)):
             raise CatalogError(f"{item.id}: в «измерено» нужны recall, date и rev")
+        j = item.judge
+        if j and (j.get("status") not in JUDGE or not j.get("date")):
+            raise CatalogError(f"{item.id}: у судьи нужны status из {JUDGE} и date")
         out[item.id] = item
     return out
 

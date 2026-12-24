@@ -61,9 +61,11 @@ reasoning_effort = "none"
 timeout = 180
 
 [stages.judge]  # этап 20, шаг 6: визуальный судья лаборатории (не конвейер) — пара картинок
-# «страница PDF — место книги», ответ — классы каталога; выбор модели — decisions.md
-model = "qwen3.8-flash"
+# «страница PDF — место книги», ответ — классы каталога. gemini-3.8-flash (0.75/3.75) с
+# «рассуждениями» low: на замере полнота заметно выше qwen3.8-flash и gpt-6-luna, ~$0.005
+# за страницу (decisions.md 2026-12-24). Без low (по умолчанию) — 5 тыс. токенов рассуждений.
+model = "gemini-3.8-flash"
 max_tokens = 6000
-reasoning_effort = "none"
+reasoning_effort = "low"
 json = true
 timeout = 240

@@ -21,6 +21,8 @@ def test_catalog_is_valid():
     assert {"T3", "D1", "P2"} <= set(s["witness"])
     # полнота, измеренная мутациями (этап 20, шаг 3)
     assert cat["T1"].measured and 0 <= cat["T1"].measured["recall"] <= 1
+    # визуальный судья (этап 20, шаг 6): замер без человека
+    assert cat["P1"].judge["status"] in defects.JUDGE and cat["P1"].judge["date"]
 
 
 @pytest.mark.parametrize(
@@ -32,6 +34,7 @@ def test_catalog_is_valid():
         ('id="P1"\nname="a"\ndescription="b"\nweight="minor"\ncaught=[{by="oracle"}]', "ловит"),
         ('id="P1"\nname="a"\ndescription="b"\nweight="minor"\nseen=[{book="x"}]', "record"),
         ('id="P1"\nname="a"\ndescription="b"\nweight="minor"\nmeasured={recall=0.5}', "date"),
+        ('id="P1"\nname="a"\ndescription="b"\nweight="minor"\njudge={status="ok"}', "судьи"),
     ],
 )
 def test_catalog_errors(tmp_path, body, err):

@@ -312,7 +312,12 @@ def run(
 
 
 def _classes(r: dict) -> set[str]:
-    return {f["cls"] for f in r["verdict"]["findings"]}
+    # то же правило, что в `judge.verify` (для вердиктов, записанных до него)
+    return {
+        f["cls"]
+        for f in r["verdict"]["findings"]
+        if not (f["cls"] in jg.IN_BOOK and f.get("found_in") == "pdf")
+    }
 
 
 def _ratio(a: int, b: int) -> float | None:
@@ -331,6 +336,7 @@ def score(rows: list[dict]) -> dict:
     out: dict = {"calls": len(rows)}
     # мутации
     mut: dict[str, Counter] = defaultdict(Counter)
+    orders: dict[str, Counter] = defaultdict(Counter)  # перекос порядка картинок
     for r in rows:
         s = r["sample"]
         if s["kind"] != "mut":
@@ -344,6 +350,9 @@ def score(rows: list[dict]) -> dict:
         c["family"] += bool(got & FAMILY.get(cls, {cls}))
         c["new"] += bool((got - b) & FAMILY.get(cls, {cls}))
         c["base_had"] += bool(b & FAMILY.get(cls, {cls}))
+        order = r["verdict"].get("order", "")
+        orders[order]["n"] += 1
+        orders[order]["hit"] += bool(got & FAMILY.get(cls, {cls}))
     out["mutations"] = {
         k: {
             "n": c["n"],
@@ -353,6 +362,9 @@ def score(rows: list[dict]) -> dict:
             "base_had": c["base_had"],
         }
         for k, c in sorted(mut.items())
+    }
+    out["mutations_by_order"] = {
+        k: {"n": c["n"], "recall_family": _ratio(c["hit"], c["n"])} for k, c in orders.items()
     }
     claims = Counter(x for r in rows if r["sample"]["kind"] == "base" for x in _classes(r))
     out["base_claims"] = dict(claims.most_common())

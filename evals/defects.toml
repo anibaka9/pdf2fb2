@@ -23,6 +23,12 @@
 #                 отчёт указал (⚠️/❌), own — из них своей проверкой (как в caught), masked —
 #                 пойманы только ростом цифры у проверки, которая и до мутации была ⚠️,
 #                 runs — мутантов (книга × мутация × доля мест), by — по мутациям.
+#   judge       — визуальный судья (`judge.py`, docs/evals.md разд. 10) по этому классу, замер
+#                 без человека (мутации, справочный набор): status = "measured" (полнота и
+#                 точность ≥ 0.8 на разумном n — его цифрам по классу можно верить),
+#                 "unfit" (измерено, ниже порога), "insufficient" (мало данных или точность
+#                 не проверить без разметки человека); note — цифры. Окончательно — по
+#                 разметке человека.
 #   seen        — где встречался: book (имя PDF без .pdf), pages, record — запись
 #                 docs/decisions.md (дата и начало заголовка), fixed = true — исправлено.
 #
@@ -35,6 +41,7 @@ description = "Текст страницы PDF не попал в книгу: с
 weight = "blocker"
 caught = [{ by = "invariant", check = "происхождение", note = "после извлечения; текст внутри рисунка не виден" }, { by = "witness", check = "сверка с картинкой", note = "рисунок со сплошным текстом, по выборке страниц" }, { by = "self", check = "покрытие слов" }]
 measured = { recall = 0.519, own = 0.333, masked = 0, runs = 54, by = "T1 18/18; T1-rule 7/18; T1-figure 3/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "unfit", note = "мутации 3/4; эталон: полнота 0.43 (n=7), точность 0.17 (n=6), по чтению заметок ~3/7", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-19153-antient-mythology-1", pages = "*", record = "2026-12-24 справочный набор", note = "греческий напечатан, в слое его нет (шрифт без ToUnicode); покрытие 100% ✅" },
   { book = "51996537", pages = "", record = "2026-12-21 этап 6", fixed = true, note = "текст в рисунке" },
@@ -47,6 +54,7 @@ description = "В книге слова, которых нет на страни
 weight = "blocker"
 caught = [{ by = "self", check = "покрытие слов", note = "лишний текст" }]
 measured = { recall = 0.722, own = 0.667, masked = 0, runs = 36, by = "T2 18/18; T2-model 8/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 4/4 (абзац задвоен); точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = []
 
 [[defect]]
@@ -56,6 +64,7 @@ description = "Символы не те, что напечатаны: стари
 weight = "blocker"
 caught = [{ by = "witness", check = "символы", note = "служебные символы, U+FFFD" }, { by = "witness", check = "сверка с картинкой", note = "плохой слой — по выборке страниц, массовый" }]
 measured = { recall = 0.583, own = 0.583, masked = 9, runs = 36, by = "T3-ocr 4/18; T3-book (контроль) 14/18; T3-pua 17/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 4/4 (символы частного использования); точность по эталону 0.11 (n=9) — эталон не видит символов, по чтению заметок ~6/8 верны", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "992 символа U+F6xx вместо цифр" },
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "203 куска скобок" },
@@ -69,6 +78,7 @@ description = "Колонки, врезки, подписи стоят не на
 weight = "major"
 caught = []
 measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "T4 0/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "unfit", note = "мутации 3/4; точность по эталону 0.25 (n=4)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "arxiv-bert-2col", pages = "*", record = "2026-12-21 проверка на невиденных PDF", fixed = true },
   { book = "ru-gindikin-rasskazy", pages = "43-44", record = "2026-12-24 проверка на holdout5", note = "подпись портрета внутри фразы" },
@@ -81,6 +91,7 @@ description = "Колонтитулы, адреса, метки страниц �
 weight = "major"
 caught = [{ by = "witness", check = "колонтитулы без разметки", note = "повтор особняком у края ≥ 5% страниц" }, { by = "self", check = "колонтитулы", note = "только тексты, которые извлечение хоть раз сочло колонтитулом" }]
 measured = { recall = 0.433, own = 0.4, masked = 3, runs = 30, by = "T5-unknown 6/18; T5-known 7/12", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 3/4; точность по эталону 0.18 (n=11) — номеров страниц эталон не видит, по чтению заметок ~11/13 верны", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "адрес внизу ×166" },
   { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "×19–22, отчёт теперь видит" },
@@ -95,6 +106,7 @@ name = "диакритика разобрана"
 description = "Знак ударения или седиль стоит отдельным символом рядом с буквой (TeX): «G¨ulc¸ehre»."
 weight = "minor"
 caught = [{ by = "witness", check = "символы", note = "знак между буквами" }]
+judge = { status = "insufficient", note = "мутаций нет; 4 находки, эталон их не видит", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "arxiv-1502.03167-batchnorm", pages = "9-10", record = "2026-12-24 проверка на holdout5" },
 ]
@@ -106,6 +118,7 @@ description = "Фраза продолжается в следующем абз�
 weight = "major"
 caught = [{ by = "self", check = "форма абзацев", note = "только абзацы ≥ 40 знаков" }]
 measured = { recall = 0.556, own = 0.556, masked = 3, runs = 18, by = "P1 10/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "unfit", note = "полнота: мутации 3/4, эталон 0.70 (n=37, вся семья P1/P2/P6); точность 0.91 (n=22) — находке верить, отсутствию нет", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "≈38% на «[N]»" },
   { book = "gut-39746-berkeley-works-1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "пометы на полях" },
@@ -120,6 +133,7 @@ description = "Слово или строка — отдельный абзац;
 weight = "blocker"
 caught = [{ by = "witness", check = "обрывки", note = "короткие куски и строки-абзацы, массово" }, { by = "self", check = "форма абзацев", note = "только абзацы ≥ 40 знаков" }]
 measured = { recall = 0.944, own = 0.944, masked = 4, runs = 18, by = "P2 17/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 1/4 строго, 4/4 семьёй (называет P1); точность 1.0 (n=6)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5", note = "11 тыс." },
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "1174 абзаца < 4 знаков" },
@@ -133,6 +147,7 @@ description = "В абзац вклеены подпись, текст снос�
 weight = "major"
 caught = []
 measured = { recall = 0.0, own = 0.0, masked = 0, runs = 18, by = "P3 0/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "unfit", note = "мутации 3/4; точность по эталону 0.57 (n=7)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-39273-european-morals-1", pages = "45", record = "2026-12-24 справочный набор", note = "продолжение сноски вклеено в абзац (N3)" },
   { book = "ru-gindikin-rasskazy", pages = "43-44", record = "2026-12-24 проверка на holdout5", note = "подпись портрета" },
@@ -147,6 +162,7 @@ description = "Перенос не склеен («Batch- Normalized») или �
 weight = "minor"
 caught = [{ by = "self", check = "форма абзацев", note = "только дефис в конце абзаца" }]
 measured = { recall = 0.167, own = 0.0, masked = 0, runs = 18, by = "P4 3/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 3/4, утверждение 1/1; эталон «¬» не видит (точность 0/5), по чтению заметок ~10/10 верны", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "ws-nizovoy-yazychniki-1922-p21-60", pages = "*", record = "2026-12-24 справочный набор", note = "перенос FineReader «¬» не склеен" },
   { book = "arxiv-1502.03167-batchnorm", pages = "*", record = "2026-12-24 проверка на holdout5", note = "в заголовках" },
@@ -169,6 +185,7 @@ name = "абзац разрезан по предложениям"
 description = "Строка PDF разбита широким пробелом после точки (TeX без \\frenchspacing) на две «строки» извлечения; вторая начинается правее — сборка принимает её за новый абзац с отступом. Каждое предложение — свой абзац, все кончаются точкой, поэтому «форма абзацев» их оборванными не считает."
 weight = "major"
 caught = []
+judge = { status = "insufficient", note = "утверждение 1/1; точность 1.0 (n=5)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-36227-der-fremde", pages = "*", record = "2026-12-24 справочный набор", note = "≈700 лишних границ, отчёт: обрыв 1%" },
 ]
@@ -180,6 +197,7 @@ description = "Заголовок главы или раздела не стал
 weight = "major"
 caught = [{ by = "self", check = "структура", note = "только пункты выбранного источника" }, { by = "reviewer" }]
 measured = { recall = 0.833, own = 0.833, masked = 1, runs = 18, by = "S1 15/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 4/4; точность не проверена: на 15 из 56 исходных страниц рабочего набора, по чтению — в основном настоящие подзаголовки абзацем", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "51996537", pages = "*", record = "2026-12-22 структура книги", fixed = true, note = "гл. 5" },
   { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "§ 3–6" },
@@ -195,6 +213,7 @@ description = "Подпись, формула, автор статьи, деко
 weight = "minor"
 caught = [{ by = "reviewer" }]
 measured = { recall = 0.111, own = 0.111, masked = 0, runs = 18, by = "S2 2/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 4/4; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«n = 5»" },
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "декоративная строка" },
@@ -233,6 +252,7 @@ description = "Двухстрочный заголовок: заголовком
 weight = "minor"
 caught = [{ by = "reviewer" }]
 measured = { recall = 0.5, own = 0.5, masked = 0, runs = 18, by = "S5 9/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 4/4; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "×3" },
 ]
@@ -265,6 +285,7 @@ name = "заголовок не со страницы"
 description = "Текст заголовка взят из закладки и на странице не напечатан: «PG Boilerplate.», «Front Matter.», «Section I.» вместо «I.»."
 weight = "minor"
 caught = [{ by = "self", check = "структура", note = "видит странные заголовки, а не их происхождение" }]
+judge = { status = "insufficient", note = "утверждение 1/1; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-7825-archimedes-method", pages = "1-17", record = "2026-12-24 справочный набор" },
 ]
@@ -276,6 +297,7 @@ description = "Метки остались цифрами в тексте, те�
 weight = "major"
 caught = [{ by = "self", check = "сноски", note = "надстрочные без ссылки; метка после пунктуации и «¹⁾» не считаются" }]
 measured = { recall = 0.333, own = 0.333, masked = 4, runs = 12, by = "N1 4/12", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 2/3, утверждение 1/1; точность 1.0 (n=2)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-39273-european-morals-1", pages = "45", record = "2026-12-24 справочный набор", note = "сноска без найденной метки — абзацем" },
   { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "177 меток, 0 сносок" },
@@ -301,6 +323,7 @@ name = "продолжение сноски на следующей страни
 description = "Сноска, перенесённая на следующую страницу: её продолжение (без метки) уходит в основной текст — вклеивается в абзац или стоит отдельным абзацем; сноски страницы, где метки не нашлись, — абзацами."
 weight = "major"
 caught = []
+judge = { status = "insufficient", note = "утверждение 1/1; точность 1.0 (n=1)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-39273-european-morals-1", pages = "44-46", record = "2026-12-24 справочный набор", note = "≈10% слов книги — тексты сносок в главе; отчёт: сноски 696/696 ✅" },
 ]
@@ -312,6 +335,7 @@ description = "Обычный текст стал врезкой, стихами
 weight = "minor"
 caught = [{ by = "self", check = "виды блоков", note = "частично" }]
 measured = { recall = 0.333, own = 0.0, masked = 0, runs = 18, by = "B1 6/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 3/4; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "~110 ложных врезок" },
   { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "ложные стихи и письма" },
@@ -324,6 +348,7 @@ name = "блок не выделен"
 description = "Врезка, эпиграф, подпись эпиграфа, цитата-документ, стихи остались обычными абзацами."
 weight = "minor"
 caught = [{ by = "reviewer" }]
+judge = { status = "insufficient", note = "утверждение 1/1; точность 1.0 (n=3)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "gut-25623-barbarians", pages = "2", record = "2026-12-24 справочный набор", note = "стихи-посвящение: строки склеены попарно" },
   { book = "gut-55225-victor-serenus", pages = "*", record = "2026-12-23 образцы для этапа 17", note = "письма" },
@@ -361,6 +386,7 @@ description = "Векторный график или схема не попал
 weight = "major"
 caught = [{ by = "witness", check = "обрывки", note = "только массово: подписи — короткие абзацы" }, { by = "reviewer" }]
 measured = { recall = 0.03, own = 0.03, masked = 0, runs = 33, by = "F1 1/15; F1-raster 0/18", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "unfit", note = "мутации 0/4 строго (надписи рисунка абзацами называет F5: 2/4)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "850 абзацев чисел" },
   { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "«Chain Chain»" },
@@ -373,6 +399,7 @@ description = "Таблица без линеек — строка чисел и
 weight = "major"
 caught = [{ by = "reviewer" }]
 measured = { recall = 0.0, own = 0.0, masked = 0, runs = 15, by = "F2 0/15", date = "2026-12-24", rev = "07d9150+" }
+judge = { status = "insufficient", note = "мутации 3/4 строго, 4/4 с F3; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
   { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "табл. 3.1" },
   { book = "arxiv-1502.03167-batchnorm", pages = "7-8", record = "2026-12-24 проверка на holdout5", note = "рис. 4–5" },

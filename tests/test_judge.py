@@ -203,3 +203,9 @@ def test_truth_groups():
     )
     bad, known = je.truth_groups(t, "arxiv-1col")
     assert bad == ["broken"] and "extra" not in known
+
+
+def test_verify_extra_text_must_be_in_book():
+    raw = {"defects": [{"class": "T5", "where": "Колонтитул страницы 12"}]}
+    found, dropped = jg.verify(raw, {"T5"}, "книга без него", "Колонтитул страницы 12")
+    assert found == [] and "только в PDF" in dropped[0]

@@ -107,6 +107,7 @@ def _raw() -> dict:
                 book("a", "ok", ok, gold_bad),
                 book("b", "ok", ok, gold_good),
                 book("c", "warn", {**ok, "сверка с картинкой": "warn"}),
+                {"name": "d", "status": "error", "error": "ValueError: «цитата» из книги"},
             ]
         },
         "judge": {
@@ -126,7 +127,8 @@ def _raw() -> dict:
 def test_summary_numbers_and_no_text():
     s = ho.summarize(_raw())
     h = s["headline"]
-    assert h["status"] == {"ok": 2, "warn": 1, "fail": 0, "error": 0}
+    assert h["status"] == {"ok": 2, "warn": 1, "fail": 0, "error": 1}
+    assert s["errors"] == {"ValueError": 1}
     assert h["green"] == 2 and h["green_bad"] == 1  # «a»: ✅, а эталон — абзацы разорваны
     assert h["gold_bad"] == 1 and h["with_gold"] == 2
     assert h["judge_serious"] == 1  # «c»: P1 на двух страницах

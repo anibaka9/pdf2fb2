@@ -484,6 +484,14 @@ def summarize(raw: dict, catalog: dict | None = None) -> dict:
     out["by_slice"] = by_slice(per_book)
     out["by_family"] = by_family(per_book)
     out["checks"] = dict(Counter(c for b in per_book for c in b["checks_not_ok"]))
+    # упавшие книги: только класс исключения (текст ошибки может цитировать книгу)
+    out["errors"] = dict(
+        Counter(
+            (r.get("error") or "?").split(":", 1)[0]
+            for r in raw["bench"]["books"]
+            if r.get("status") == "error"
+        )
+    )
     return out
 
 
@@ -653,6 +661,8 @@ def render(s: dict) -> str:
                 f" {_n(r['judge_opinion_per100'])} | {r['green_bad']} |"
             )
         lines.append("")
+    if s.get("errors"):
+        lines += ["Конвейер упал: " + ", ".join(f"{k} ×{v}" for k, v in s["errors"].items()), ""]
     lines += ["## Проверки отчёта: на скольких книгах ⚠️/❌", ""]
     for name, k in sorted(s["checks"].items(), key=lambda x: (-x[1], x[0])):
         lines.append(f"- {name}: {k}")

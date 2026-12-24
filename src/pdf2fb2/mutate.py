@@ -298,23 +298,45 @@ def _strip(xs: list[Inline]) -> list[Inline]:
     return xs
 
 
-def mid_space(text: str, rng: random.Random, lo: float = 0.3, hi: float = 0.7) -> int | None:
-    """Пробел посреди фразы: между буквами, в середине абзаца."""
-    n = len(text)
-    cands = [
-        i
-        for i in range(max(1, int(lo * n)), min(n - 1, int(hi * n)))
-        if text[i] == " " and text[i - 1].isalpha() and text[i + 1].isalpha()
-    ]
-    return rng.choice(cands) if cands else None
+_HYPH_END = re.compile(r"[^\W\d_][-\u2010\u00ad]$")
 
 
-def split_para(p: Para, pos: int) -> tuple[Para, Para]:
-    """Абзац надвое по позиции текста; строки-источники — пропорционально (сколько строк
-    приходится на левую часть)."""
+def line_breaks(p: Para, lines: dict[str, Line], mid: bool = True) -> list[tuple[int, int]]:
+    """Переходы строк PDF внутри абзаца, по которым его можно разрезать так, как режет
+    сборка: (сколько строк-источников слева, позиция в тексте абзаца). Переход с переносом
+    слова не годится (слово одно на две строки); `mid` — только посреди фразы (слева
+    буква). Позиция ищется по словам строк, сверяется с первым словом следующей строки."""
+    text = plain(p.inlines)
+    starts = [m.start() for m in _WORD.finditer(text)]
+    words = [m.group().lower() for m in _WORD.finditer(text)]
+    out: list[tuple[int, int]] = []
+    count = 0
+    for k in range(1, len(p.sources)):
+        prev, cur = lines.get(p.sources[k - 1]), lines.get(p.sources[k])
+        if prev is None or cur is None:
+            break
+        count += len(_WORD.findall(prev.text))
+        if _HYPH_END.search(prev.text.rstrip()):
+            count -= 1  # «вооб-» + «ще» — одно слово книги
+            continue
+        first = [w.lower() for w in _WORD.findall(cur.text)]
+        if not first:
+            continue
+        at = next((i for i in (count, count + 1, count - 1) if 0 <= i < len(words)
+                   and words[i] == first[0]), None)  # fmt: skip
+        if at is None:
+            continue
+        count = at
+        pos = starts[at]
+        if mid and not text[:pos].rstrip()[-1:].isalpha():
+            continue
+        out.append((k, pos))
+    return out
+
+
+def split_at(p: Para, k: int, pos: int) -> tuple[Para, Para]:
+    """Абзац надвое на переходе строк: k строк-источников и текст до `pos` — слева."""
     a, b = split_inlines(copy.deepcopy(p.inlines), pos)
-    n = len(plain(p.inlines)) or 1
-    k = min(len(p.sources) - 1, max(1, round(len(p.sources) * pos / n)))
     return Para(_strip(a), p.sources[:k]), Para(_strip(b), p.sources[k:])
 
 
@@ -339,13 +361,11 @@ def _ratio_expect(base: Base, check: str, key: str, n: int, denom_key: str) -> d
 def m_p1(base: Base, rng: random.Random, share: float) -> Mutant:
     """P1: абзац разорван посреди фразы (на переходе строки)."""
     book = copy.deepcopy(base.book)
-    cands = [p for p in body_paras(book) if len(p.sources) >= 2 and len(plain(p.inlines)) >= 120]
+    lines = _lines(base.doc)
+    cands = [(p, br) for p in body_paras(book) if (br := line_breaks(p, lines))]
     repl, sites = {}, []
-    for p in pick(rng, cands, share):
-        pos = mid_space(plain(p.inlines), rng)
-        if pos is None:
-            continue
-        a, b = split_para(p, pos)
+    for p, br in pick(rng, cands, share):
+        a, b = split_at(p, *rng.choice(br))
         repl[id(p)] = [a, b]
         sites.append(Site("P1", page_of(b.sources), f"после «…{plain(a.inlines)[-30:]}»"))
     replace_blocks(book, repl)
@@ -371,12 +391,21 @@ def fragment(book: Book, lines: dict[str, Line], pages: set[int], cls: str) -> t
             continue
         if not all(s in lines for s in p.sources):
             continue
-        parts = [Para([Text(lines[s].text.strip())], [s]) for s in p.sources]
+        parts = [line_para(lines[s]) for s in p.sources]
         repl[id(p)] = parts
         broken += sum(len(plain(x.inlines)) >= 40 and checks._broken(_piece(x)) for x in parts)
         sites.append(Site(cls, page_of(p.sources), f"абзац «{plain(p.inlines)[:30]}…» построчно"))
     replace_blocks(book, repl)
     return sites, broken
+
+
+def line_para(ln: Line) -> Para:
+    """Строка PDF отдельным абзацем, как её оформила бы сборка: надстрочное — <sup>."""
+    out: list[Inline] = []
+    for sp in ln.spans:
+        sup = bool(sp.flags & 1) or sp.size < 0.8 * ln.size
+        out.append(Styled("sup", [Text(sp.text)]) if sup and sp.text.strip() else Text(sp.text))
+    return Para(_strip(out), [ln.id])
 
 
 def _piece(p: Para) -> checks.Piece:
@@ -386,6 +415,7 @@ def _piece(p: Para) -> checks.Piece:
 def m_p3(base: Base, rng: random.Random, share: float) -> Mutant:
     """P3: следующий короткий абзац (подпись, помета, строка сноски) вклеен посреди фразы."""
     book = copy.deepcopy(base.book)
+    lines = _lines(base.doc)
     cands = []
     for _, lst in content_lists(book):
         for a, b in zip(lst, lst[1:], strict=False):
@@ -397,19 +427,15 @@ def m_p3(base: Base, rng: random.Random, share: float) -> Mutant:
                 and _plain_para(a)
                 and _plain_para(b)
                 and not a.subtitle
-                and len(a.sources) >= 2
-                and len(plain(a.inlines)) >= 120
                 and 0 < len(plain(b.inlines)) <= 200
+                and (br := line_breaks(a, lines))
             ):
-                cands.append((a, b))
+                cands.append((a, b, br))
     repl, sites, used = {}, [], set()
-    for a, b in pick(rng, cands, share):
+    for a, b, br in pick(rng, cands, share):
         if id(a) in used or id(b) in used:
             continue
-        pos = mid_space(plain(a.inlines), rng)
-        if pos is None:
-            continue
-        x, y = split_para(a, pos)
+        x, y = split_at(a, *rng.choice(br))
         merged = Para(
             x.inlines + [Text(" ")] + copy.deepcopy(b.inlines) + [Text(" ")] + y.inlines,
             x.sources + b.sources + y.sources,
@@ -450,14 +476,13 @@ def m_p4(base: Base, rng: random.Random, share: float) -> Mutant:
 # --- мутации: текст ----------------------------------------------------------------------------
 
 
-def _cut_tail(p: Para, k: int) -> Para | None:
-    """Абзац без последних k слов (последней строки PDF)."""
-    text = plain(p.inlines)
-    ms = list(_WORD.finditer(text))
-    if k <= 0 or len(ms) <= k + 3:
+def _cut_tail(p: Para, lines: dict[str, Line]) -> Para | None:
+    """Абзац без последней строки PDF (если перед ней нет переноса слова)."""
+    br = [x for x in line_breaks(p, lines, mid=False) if x[0] == len(p.sources) - 1]
+    if not br or br[0][1] < 20:
         return None
-    a, _ = split_inlines(copy.deepcopy(p.inlines), ms[-k].start())
-    return Para(_strip(a), list(p.sources[:-1]))
+    a, _ = split_at(p, *br[0])
+    return a
 
 
 def _t1(base: Base, rng: random.Random, share: float, how: str) -> Mutant:
@@ -480,8 +505,7 @@ def _t1(base: Base, rng: random.Random, share: float, how: str) -> Mutant:
     repl, sites, letters = {}, [], 0
     for p in pick(rng, cands, share):
         last = lines[p.sources[-1]]
-        k = len(_WORD.findall(last.text))
-        q = _cut_tail(p, k)
+        q = _cut_tail(p, lines)
         if q is None:
             continue
         repl[id(p)] = [q]
@@ -920,10 +944,11 @@ def m_s4(base: Base, rng: random.Random, share: float) -> Mutant:
 def m_s5(base: Base, rng: random.Random, share: float) -> Mutant:
     """S5: заголовок в две строки обрезан — заголовком стала первая, вторая — абзацем."""
     book = copy.deepcopy(base.book)
+    lines = _lines(base.doc)
     cands = [
         sec
         for _, sec, _ in _sections(book)
-        if len(sec.title) >= 2 or (len(sec.title) == 1 and len(sec.title[0].sources) >= 2)
+        if len(sec.title) >= 2 or (len(sec.title) == 1 and line_breaks(sec.title[0], lines, False))
     ]
     sites, titles = [], []
     for sec in pick(rng, cands, share):
@@ -932,12 +957,7 @@ def m_s5(base: Base, rng: random.Random, share: float) -> Mutant:
             rest = sec.title[1:]
             sec.title = sec.title[:1]
         else:
-            t = sec.title[0]
-            text = plain(t.inlines)
-            sp = [i for i, ch in enumerate(text) if ch == " "]
-            if not sp:
-                continue
-            a, b = split_para(t, sp[len(sp) // 2])
+            a, b = split_at(sec.title[0], *line_breaks(sec.title[0], lines, mid=False)[0])
             sec.title, rest = [a], [b]
         sec.content[:0] = rest
         titles.append(full)
@@ -962,9 +982,7 @@ def m_f1(base: Base, rng: random.Random, share: float) -> Mutant:
         return _mutant(MUTS["F1"], share, skipped="рисунков с надписями-строками нет")
     repl, sites = {}, []
     for img in pick(rng, cands, share):
-        repl[id(img)] = [
-            Para([Text(lines[s].text.strip())], [s]) for s in img.sources if s in lines
-        ]
+        repl[id(img)] = [line_para(lines[s]) for s in img.sources if s in lines]
         sites.append(Site("F1", page_of(img.sources), f"рисунок, строк {len(repl[id(img)])}"))
     replace_blocks(book, repl)
     return _mutant(MUTS["F1"], share, sites=sites, book=book)

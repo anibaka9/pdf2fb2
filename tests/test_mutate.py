@@ -130,3 +130,21 @@ def test_summary_and_table():
     s = M.summarize(books)
     assert s["classes"]["P1"]["recall"] == 0.5
     assert "0/1" in M.table(s) and "форма абзацев ×1" in M.table(s)
+
+
+def test_line_breaks_skip_hyphenated_and_sentence_ends():
+    from pdf2fb2.extract import Line, Span
+
+    texts = ["Первая строка длинного абзаца, и вооб-", "ще она идёт дальше. Новая", "фраза тут"]
+    lines = {
+        f"l{i}": Line(f"l{i}", 0, 0, (0, i * 10, 100, i * 10 + 9), [Span(t, "f", 10, 0, 0, 100, 9)])
+        for i, t in enumerate(texts)
+    }
+    p = Para([Text("Первая строка длинного абзаца, и вообще она идёт дальше. Новая фраза тут")],
+             list(lines))  # fmt: skip
+    # переход 1 — перенос слова, нельзя; переход 2 — посреди фразы «Новая | фраза»
+    ((k, pos),) = M.line_breaks(p, lines)
+    assert k == 2
+    a, b = M.split_at(p, k, pos)
+    assert plain(a.inlines).endswith("Новая") and plain(b.inlines) == "фраза тут"
+    assert a.sources == ["l0", "l1"] and b.sources == ["l2"]

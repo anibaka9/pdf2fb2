@@ -259,7 +259,11 @@ class _Walker:
             elif t == "BlockQuote":
                 self.walk(c, "q" if kind == "p" else kind)
             elif t == "Div":
-                _, classes = _attr(c[0])
+                ident, classes = _attr(c[0])
+                if ident == "refs" or {"references", "thebibliography"} & set(classes):
+                    # список литературы из .bbl: заголовок «References» печатает класс
+                    # документа, в AST его нет — служебная метка (`refeval.has_biblio`)
+                    self.blocks.append({"k": "h", "level": 1, "text": "References", "opt": True})
                 k = "v" if _VERSE_DIV & set(classes) else kind
                 self.walk(c[1], k)
             elif t == "BulletList":

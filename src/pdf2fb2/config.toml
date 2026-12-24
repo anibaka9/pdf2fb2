@@ -59,3 +59,11 @@ model = "qwen3.8-flash"
 max_tokens = 8000
 reasoning_effort = "none"
 timeout = 180
+
+[stages.judge]  # этап 20, шаг 6: визуальный судья лаборатории (не конвейер) — пара картинок
+# «страница PDF — место книги», ответ — классы каталога; выбор модели — decisions.md
+model = "qwen3.8-flash"
+max_tokens = 6000
+reasoning_effort = "none"
+json = true
+timeout = 240

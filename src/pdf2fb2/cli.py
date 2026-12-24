@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -94,6 +95,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="записать полноту по классам в evals/defects.toml (поле measured)",
     )
+    jd = sub.add_parser(
+        "judge",
+        help="визуальный судья: страница PDF против места книги (лаборатория, docs/evals.md)",
+    )
+    jd.add_argument("pdf", type=Path)
+    jd.add_argument("--fb2", type=Path, help="книга (по умолчанию — рядом с PDF, .fb2)")
+    jd.add_argument("--pages", required=True, help="страницы PDF: 3,5-7")
+    jd.add_argument("--model", help="модель вместо [stages.judge]")
+    jd.add_argument("--images", type=Path, help="сохранить пары картинок в папку")
+    jd.add_argument("--json", type=Path, help="записать вердикты в JSON")
     submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
     submit.add_argument("pdf", type=Path)
     submit.add_argument(
@@ -129,8 +140,6 @@ def main(argv: list[str] | None = None) -> int:
         print(report.markdown())
         return 0 if report.status != "fail" else 1
     if args.command == "inspect":
-        import json
-
         from pdf2fb2.pipeline import Job
 
         if not args.pdf.is_file():
@@ -152,8 +161,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"потрачено ${c.spent():.4f} из ${c.budget:.2f} (журнал {c.ledger})")
         return 0
     if args.command == "bench":
-        import json
-
         from pdf2fb2 import bench as b
 
         samples = args.samples.expanduser()
@@ -195,8 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         refgold.build_all(args.root.expanduser(), args.names or None)
         return 0
     if args.command == "refeval":
-        import json
-
         from pdf2fb2 import refeval
 
         r = refeval.score(args.fb2, args.gold)
@@ -251,6 +256,39 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nитог: {path}")
         if args.update_catalog:
             print(f"каталог: полнота записана для {m.update_catalog(result)} классов")
+        return 0
+    if args.command == "judge":
+        from pdf2fb2 import judge as jg
+
+        fb2 = args.fb2 or args.pdf.with_suffix(".fb2")
+        if not args.pdf.is_file() or not fb2.is_file():
+            print(f"нет файла: {args.pdf if not args.pdf.is_file() else fb2}", file=sys.stderr)
+            return 2
+        import pymupdf
+
+        with pymupdf.open(args.pdf) as d:
+            n = len(d)
+        pages = jg.parse_pages(args.pages, n)
+        over = {"model": args.model} if args.model else {}
+        verdicts = jg.run(args.pdf, fb2, pages, save_images=args.images, **over)
+        cost = 0.0
+        for v in verdicts:
+            cost += v.cost
+            head = f"стр. {v.page} ({v.order})"
+            if v.error:
+                print(f"{head}: ошибка {v.error}")
+                continue
+            print(f"{head}: " + (", ".join(sorted(v.classes)) or "бед нет"))
+            for f in v.findings:
+                print(f"  {f.cls} «{f.where[:70]}» — {f.note}")
+            for d in v.dropped:
+                print(f"  отброшено: {d}")
+        print(f"${cost:.4f}")
+        if args.json:
+            args.json.write_text(
+                json.dumps([v.to_json() for v in verdicts], ensure_ascii=False, indent=1),
+                encoding="utf-8",
+            )
         return 0
     if args.command == "submit":
         from pdf2fb2.client import submit as send

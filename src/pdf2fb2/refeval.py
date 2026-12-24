@@ -131,6 +131,7 @@ class Side:
     starts: set[int]  # индексы слов, с которых начинается блок
     opt: list[bool]  # слово служебного блока (только у эталона)
     soft: set[int] = field(default_factory=set)  # после выключной формулы: граница не в счёт
+    page: list[int] = field(default_factory=list)  # страница PDF слова (только у книги)
 
 
 def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
@@ -184,6 +185,7 @@ def book_side(fb2: Path, drop_biblio: bool = False) -> tuple[Side, list[dict]]:
     refs: dict[str, list[int]] = defaultdict(list)
     note_text: dict[str, list[str]] = defaultdict(list)
     skipping = False
+    pages: list[int] = []
     for b in book.blocks:
         if b.notes:
             note_text[b.note_id] += toks(b.text)
@@ -200,8 +202,9 @@ def book_side(fb2: Path, drop_biblio: bool = False) -> tuple[Side, list[dict]]:
                 refs[b.links[k]].append(len(tokens) - 1)
         if len(tokens) > t0:
             starts.add(t0)
+            pages += [b.page] * (len(tokens) - t0)
     notes = [{"id": i, "tokens": t, "anchors": refs.get(i, [])} for i, t in note_text.items()]
-    return Side(tokens, starts, [False] * len(tokens)), notes
+    return Side(tokens, starts, [False] * len(tokens), page=pages), notes
 
 
 # --- метрики ----------------------------------------------------------------------------

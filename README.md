@@ -77,6 +77,8 @@ uv run pdf2fb2 assertions книга.fb2 ~/books/samples/assertions/книга.t
 uv run pdf2fb2 assertions книга.fb2 файл.txt --all                              # все
 ```
 
+**Справочный набор** ([`docs/evals.md`](docs/evals.md), разд. 9): 20 PDF с эталоном по построению — Gutenberg (HTML или TeX той же книги), arXiv (исходник LaTeX), Викитека (вычитанный текст поверх скана) — в `~/books/reference/` (`manifest.toml`, `pdf/`, `gold/`, `assertions/`; не в git). `pdf2fb2 refgold [имя…]` строит эталоны из исходников через pandoc (`pip install pypandoc-binary`, бинарник в PATH или `PDF2FB2_PANDOC`); `uv run pdf2fb2 bench ~/books/reference/pdf --samples ~/books/reference --runs ~/books/bench-runs/reference [--no-llm]` — те же цифры отчёта плюс метрики по эталону (текст с порядком, F1 границ абзацев, заголовки, F1 сносок, служебное) и сводка по срезам; одна книга — `pdf2fb2 refeval книга.fb2 gold/имя.json`.
+
 **Мутации** ([`docs/evals.md`](docs/evals.md), разд. 8): `pdf2fb2 mutate [PDF…] [--only P1,T5-known] [--save папка] [--update-catalog]` вносит в книги рабочего набора дефекты классов каталога (в модель книги или в IR до сборки) и смотрит, ловит ли их отчёт; без моделей, бесплатно; итог — `~/books/bench-runs/mutations/<время>-<ревизия>.json`, полнота по классам — в `evals/defects.toml` (`measured`).
 
 Для вызова моделей нужен ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key`; без ключа работает `--no-llm`. Модели по этапам и бюджет задаются в `src/pdf2fb2/config.toml`. Образцы PDF — в `~/books/samples` на сервере, не в git.

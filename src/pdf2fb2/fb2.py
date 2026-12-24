@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import uuid
 from contextvars import ContextVar
@@ -73,7 +74,15 @@ def page_anchor(page: int) -> str:
     return f"page-{page + 1}"
 
 
+# Происхождение элементов для просмотра «книга рядом с PDF» (`pdfview.source_map`): если
+# сборка его записывает, сюда попадает каждый элемент с непустыми источниками.
+_record: ContextVar[list | None] = ContextVar("_record", default=None)
+
+
 def _mark(el: etree._Element, sources: list[str]) -> None:
+    rec = _record.get()
+    if rec is not None and sources:
+        rec.append((el, sources))
     seen = _pages.get()
     if seen is None or not sources or el.get("id"):
         return
@@ -273,11 +282,14 @@ def _author(parent: etree._Element, a) -> None:
         _e(el, "nickname", name or "Неизвестный автор")
 
 
-def build(book: Book) -> etree._ElementTree:
+def build(book: Book, record: list | None = None) -> etree._ElementTree:
+    """`record` (если дан) получает пары (элемент, источники) всех размеченных элементов."""
     token = _pages.set(set())
+    rtoken = _record.set(record)
     try:
         return _build(book)
     finally:
+        _record.reset(rtoken)
         _pages.reset(token)
 
 
@@ -336,11 +348,19 @@ def _build(book: Book) -> etree._ElementTree:
     return etree.ElementTree(root)
 
 
-def write(book: Book, path: Path) -> etree._ElementTree:
-    tree = build(book)
+def write(book: Book, path: Path, pages: tuple | None = None) -> etree._ElementTree:
+    """FB2 в `path`. `pages=(doc, путь)` — рядом карта «элемент → строки PDF» для просмотра
+    книги рядом с PDF (`pdfview.source_map`)."""
+    record: list | None = [] if pages else None
+    tree = build(book, record)
     path.write_bytes(
         etree.tostring(tree, xml_declaration=True, encoding="UTF-8", pretty_print=True)
     )
+    if pages:
+        from pdf2fb2.pdfview import source_map
+
+        doc, out = pages
+        out.write_text(json.dumps(source_map(tree, record or [], doc)), "utf-8")
     return tree
 
 

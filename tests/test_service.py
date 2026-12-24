@@ -44,12 +44,27 @@ def test_upload_convert_download(tmp_path, notes_pdf):
         # просмотр в браузере и отчёт со ссылками на место в книге
         read = urllib.request.urlopen(f"{base}/books/{job['id']}/read").read().decode()
         assert "Chapter One" in read and 'id="page-1"' in read
+        assert 'id="pdfbtn"' in read and "data-s=" in read  # книга рядом с PDF
+        pages = json.loads(urllib.request.urlopen(f"{base}/books/{job['id']}/pages.json").read())
+        assert len(pages["pages"]) >= 1 and pages["els"]
+        r = urllib.request.urlopen(f"{base}/books/{job['id']}/pdf/1/700")
+        assert (
+            r.headers["Content-Type"] == "image/png" and "immutable" in r.headers["Cache-Control"]
+        )
+        assert r.read()[:4] == b"\x89PNG"
+        assert (store.root / "books" / f"{job['id']}.read" / "pdf" / "0-800.png").exists()
+        gz = urllib.request.Request(
+            f"{base}/books/{job['id']}/read", headers={"Accept-Encoding": "gzip"}
+        )
+        if len(read) > 4096:
+            assert urllib.request.urlopen(gz).headers["Content-Encoding"] == "gzip"
         rep_html = urllib.request.urlopen(f"{base}/books/{job['id']}/report").read().decode()
         assert "Отчёт проверок" in rep_html and 'href="read"' in rep_html
         # редирект на FB2 и чужие пути
         assert urllib.request.urlopen(f"{base}/books/{job['id']}/fb2").read() == fb2
         for bad_path in (f"/books/{job['id']}/img/..", f"/books/{job['id']}/img/nope.png",
-                         "/books/0123456789abcdef/read"):  # fmt: skip
+                         "/books/0123456789abcdef/read", f"/books/{job['id']}/pdf/99/800",
+                         f"/books/{job['id']}/pdf/0/800"):  # fmt: skip
             try:
                 urllib.request.urlopen(base + bad_path)
                 raise AssertionError(f"ожидали 404: {bad_path}")

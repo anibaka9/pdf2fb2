@@ -14,6 +14,7 @@ import html
 import json
 import re
 import struct
+from importlib import resources
 from pathlib import Path
 
 from lxml import etree
@@ -23,7 +24,7 @@ HREF = "{http://www.w3.org/1999/xlink}href"
 _SAFE_ID = re.compile(r"^[\w.\-]+$")
 _PAGE = re.compile(r"^page-(\d+)$")
 _SAFE_HREF = re.compile(r"^(#|https?:|mailto:|ftp:)", re.I)
-VERSION = "2"  # меняется вместе с разметкой — старые страницы перерисовываются
+VERSION = "3"  # меняется вместе с разметкой — старые страницы перерисовываются
 
 CSS = """
 body { font: 18px/1.55 Georgia, 'PT Serif', serif; max-width: 42em; margin: 2em auto;
@@ -41,6 +42,9 @@ blockquote { margin: 1em 2em; }
 .poem { margin: 1em 2em; } .stanza { margin-bottom: .8em; } .v { text-indent: 0; }
 figure { text-align: center; margin: 1em 0; } img { max-width: 100%; height: auto; }
 table { border-collapse: collapse; margin: 1em auto; font-size: .9em; }
+/* широкая таблица прокручивается в своей рамке: иначе телефон уменьшает всю страницу */
+table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; }
+body { overflow-wrap: break-word; }
 td, th { border: 1px solid #bbb; padding: .2em .5em; vertical-align: top; }
 a.note { text-decoration: none; } a.note sup { font-size: .75em; }
 .notes { margin-top: 3em; border-top: 1px solid #ccc; font-size: .9em; }
@@ -50,6 +54,36 @@ a.note { text-decoration: none; } a.note sup { font-size: .75em; }
 .cover { text-align: center; }
 .cover img { max-height: 70vh; }
 """
+
+# Книга рядом с PDF (`reader_pdf.js`): текст слева, страницы справа; на узком экране — снизу.
+PDF_CSS = """
+#pdfbtn { font: inherit; color: #06c; background: none; border: 0; padding: 0;
+  cursor: pointer; text-decoration: underline; }
+#pdf { display: none; }
+body.split { margin: 2em calc(50vw + 1em) 2em max(1em, calc(25vw - 21em)); }
+body.split #pdf { display: block; position: fixed; top: 0; right: 0; width: 50vw;
+  height: 100vh; overflow-y: auto; background: #e9e7e2; border-left: 1px solid #ccc; }
+.pg { position: relative; background: #fff; margin: 8px; box-shadow: 0 1px 3px #0003;
+  cursor: crosshair; }
+.pg img { display: block; width: 100%; height: 100%; }
+.pg .pn { position: absolute; top: 3px; right: 6px; font: 12px system-ui, sans-serif;
+  color: #999; }
+.hl { position: absolute; background: #ffd40040; outline: 1px solid #e0a000a0;
+  pointer-events: none; }
+.flash { animation: flash 1.5s; }
+@keyframes flash { from { background: #fff3b0; } }
+@media (max-width: 800px) {
+  body.split { margin: 1em 1em 46vh; }
+  body.split #pdf { top: auto; bottom: 0; width: 100vw; height: 45vh; border: 0;
+    border-top: 1px solid #ccc; }
+}
+"""
+# карта мест грузится вместе с книгой, а не после неё — если PDF рядом был включён
+PDF_PRELOAD = """<script>if (localStorage.getItem('pdf2fb2.split') === '1') {
+  const l = document.createElement('link'); l.rel = 'preload'; l.as = 'fetch';
+  l.href = 'pages.json'; l.crossOrigin = 'anonymous'; document.head.appendChild(l); }</script>"""
+PDF_BUTTON = ' · <button id="pdfbtn" type="button">PDF рядом</button>'
+PDF_JS = (resources.files("pdf2fb2") / "reader_pdf.js").read_text("utf-8")
 
 
 def _tag(el) -> str:
@@ -62,8 +96,9 @@ def _id(el) -> str:
 
 
 class _Render:
-    def __init__(self, images: dict[str, tuple[str, str]]) -> None:
+    def __init__(self, images: dict[str, tuple[str, str]], src: dict | None = None) -> None:
         self.images = images  # id binary -> (имя файла, атрибуты размера)
+        self.src = src or {}  # элемент FB2 -> номер в pages.json (места на страницах PDF)
         self.out: list[str] = []
         self.toc: list[tuple[int, str, str]] = []  # уровень, якорь, заголовок
         self.refs: dict[str, str] = {}  # id сноски -> якорь первой ссылки на неё
@@ -71,6 +106,11 @@ class _Render:
 
     def w(self, s: str) -> None:
         self.out.append(s)
+
+    def ds(self, el) -> str:
+        """Атрибут `data-s`: по нему просмотр рядом с PDF находит места элемента в PDF."""
+        i = self.src.get(el)
+        return f' data-s="{i}"' if i is not None else ""
 
     # --- строчные ---
 
@@ -126,13 +166,13 @@ class _Render:
         else:
             cap = el.get("title")
             cap = f"<figcaption>{html.escape(cap)}</figcaption>" if cap else ""
-            self.w(f"<figure{_id(el)}>{tag}{cap}</figure>\n")
+            self.w(f"<figure{_id(el)}{self.ds(el)}>{tag}{cap}</figure>\n")
 
     # --- блоки ---
 
     def p(self, el, cls: str = "") -> None:
         c = f' class="{cls}"' if cls else ""
-        self.w(f"<p{_id(el)}{c}>")
+        self.w(f"<p{_id(el)}{c}{self.ds(el)}>")
         self.inline(el)
         self.w("</p>\n")
 
@@ -149,7 +189,7 @@ class _Render:
         elif t == "image":
             self.img(el)
         elif t == "table":
-            self.w(f"<table{_id(el)}>\n")
+            self.w(f"<table{_id(el)}{self.ds(el)}>\n")
             for tr in el:
                 self.w("<tr>")
                 for td in tr:
@@ -165,7 +205,7 @@ class _Render:
                 self.w("</tr>\n")
             self.w("</table>\n")
         elif t == "cite":
-            self.w(f"<blockquote{_id(el)}>\n")
+            self.w(f"<blockquote{_id(el)}{self.ds(el)}>\n")
             for c in el:
                 self.block(c, depth)
             self.w("</blockquote>\n")
@@ -175,7 +215,7 @@ class _Render:
                 self.block(c, depth)
             self.w("</div>\n")
         elif t == "poem":
-            self.w(f'<div class="poem"{_id(el)}>\n')
+            self.w(f'<div class="poem"{_id(el)}{self.ds(el)}>\n')
             for c in el:
                 self.block(c, depth)
             self.w("</div>\n")
@@ -194,6 +234,7 @@ class _Render:
     def title(self, el, depth: int, anchor: str | None) -> None:
         h = min(depth + 1, 6)
         a = f' id="{html.escape(anchor)}"' if anchor else ""
+        a += next((self.ds(p) for p in el if p in self.src), "")
         self.w(f'<h{h} class="title"{a}>')
         parts = []
         for p in el:
@@ -267,10 +308,23 @@ def _size(data: bytes) -> str:
     return f' width="{w}" height="{h}"'
 
 
-def render(fb2: Path, out_dir: Path) -> None:
-    """FB2 → `out_dir/index.html`, картинки — `out_dir/img/`, якоря — `out_dir/ids.json`."""
+def render(fb2: Path, out_dir: Path, pages: dict | None = None) -> None:
+    """FB2 → `out_dir/index.html`, картинки — `out_dir/img/`, якоря — `out_dir/ids.json`.
+
+    `pages` — карта «элемент → места в PDF» (`pdfview.source_map`) или хотя бы размеры
+    страниц (`{"pages": [...]}`): тогда в `out_dir/pages.json` — данные для просмотра рядом с
+    PDF, а элементы с местами в PDF получают `data-s` — номер в `pages.json`."""
     tree = etree.parse(str(fb2), etree.XMLParser(huge_tree=True))
     root = tree.getroot()
+    src: dict = {}
+    rects: list = []
+    if pages:
+        want = dict(pages.get("els") or [])
+        for el in root.iter(f"{FB}*"):
+            r = want.get(tree.getpath(el)) if want else None
+            if r is not None:
+                src[el] = len(rects)
+                rects.append(r)
     img_dir = out_dir / "img"
     img_dir.mkdir(parents=True, exist_ok=True)
     images: dict[str, str] = {}
@@ -283,7 +337,7 @@ def render(fb2: Path, out_dir: Path) -> None:
         (img_dir / name).write_bytes(data)
         images[bid] = (name, _size(data))
 
-    r = _Render(images)
+    r = _Render(images, src)
     ti = root.find(f"{FB}description/{FB}title-info")
     book_title = ""
     authors: list[str] = []
@@ -332,13 +386,19 @@ def render(fb2: Path, out_dir: Path) -> None:
     head = f"""<!DOCTYPE html>
 <html lang="{e(ti.findtext(f"{FB}lang") or "ru") if ti is not None else "ru"}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{e(book_title or "Книга")}</title><style>{CSS}</style></head><body>
+<title>{e(book_title or "Книга")}</title><style>{CSS}{PDF_CSS if pages else ""}</style>
+{PDF_PRELOAD if pages else ""}</head><body>
 <nav class="top"><a href="../../">← все книги</a> · <a href="report">отчёт</a>
- · <a href="fb2">FB2</a></nav>
+ · <a href="fb2">FB2</a>{PDF_BUTTON if pages else ""}</nav>
 <h1 class="book">{e(book_title)}</h1>
 <p class="author" style="text-align:center">{e(", ".join(authors))}</p>
 """
-    (out_dir / "index.html").write_text(head + toc + main + "</body></html>\n", "utf-8")
+    tail = f"<script>{PDF_JS}</script>" if pages else ""
+    (out_dir / "index.html").write_text(head + toc + main + tail + "</body></html>\n", "utf-8")
+    if pages:
+        (out_dir / "pages.json").write_text(
+            json.dumps({"pages": pages.get("pages") or [], "els": rects}), "utf-8"
+        )
     ids = sorted(set(tree.xpath("//@id")))
     (out_dir / "ids.json").write_text(json.dumps({"version": VERSION, "ids": ids}), "utf-8")
 

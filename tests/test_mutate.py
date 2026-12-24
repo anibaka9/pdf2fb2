@@ -39,13 +39,22 @@ def test_model_addition_caught_by_extra(base):
     assert row["own"], row
 
 
-def test_extraction_error_invisible_book_error_caught(base):
-    """Символы вместо цифр в IR проверки не видят (сверяют книгу с тем же IR); та же
-    порча после извлечения ловится покрытием."""
+def test_extraction_error_caught_by_witness(base):
+    """Символы вместо цифр в IR сверка с IR не видит, а свидетель «символы» видит — прямо в
+    книге; та же порча после извлечения ловится и покрытием."""
     ir = M.run_mutant(base, M.MUTS["T3-pua"], 0.2)
     book = M.run_mutant(base, M.MUTS["T3-book"], 0.2)
-    assert ir["sites"] >= 1 and not ir["caught"]
+    assert ir["sites"] >= 1 and ir["own"]
+    assert "символы" in {r["check"] for r in ir["reacted"]}
+    assert "покрытие слов" not in {r["check"] for r in ir["reacted"]}
     assert book["own"]
+
+
+def test_bad_ocr_layer_caught_by_image(base):
+    """Чужой плохой OCR-слой: слой испорчен, картинка страницы — нет. Свидетель сверяет
+    своё распознавание картинки с книгой."""
+    row = M.run_mutant(base, M.MUTS["T3-ocr"], 1.0)
+    assert "сверка с картинкой" in {r["check"] for r in row["reacted"]}, row
 
 
 def test_mutation_is_reproducible_and_does_not_touch_base(base):

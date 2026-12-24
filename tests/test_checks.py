@@ -3,9 +3,13 @@ from pdf2fb2.book import Book, Note, NoteRef, Para, Section, Text, para
 from pdf2fb2.extract import BODY, DROPPED, Doc, Line, Page, Span, extract
 
 
-def naive_book(doc):
-    """Книга «строка = абзац» — эталонно полная."""
-    paras = [para(ln.text, ln.id) for ln in doc.lines if ln.role not in DROPPED]
+def naive_book(doc, by_line: bool = False):
+    """Книга «блок PDF = абзац» (или «строка = абзац») — эталонно полная."""
+    groups: dict = {}
+    for ln in doc.lines:
+        if ln.role not in DROPPED:
+            groups.setdefault(ln.id if by_line else (ln.page, ln.block), []).append(ln)
+    paras = [para(" ".join(x.text for x in g), *[x.id for x in g]) for g in groups.values()]
     return Book("t", "en", sections=[Section(title=[para("Book")], content=paras)])
 
 
@@ -20,9 +24,17 @@ def test_complete_book_is_green(book_pdf):
     assert r.metrics["coverage"] == 1.0
 
 
+def test_lines_as_paragraphs_are_fragments(book_pdf):
+    """Каждая строка — абзац: полнота в порядке, но «обрывки» видят строки абзацами."""
+    doc = extract(book_pdf)
+    r = checks.run(doc, naive_book(doc, by_line=True))
+    assert status(r, "происхождение") == checks.OK
+    assert status(r, "обрывки") == checks.WARN, r.markdown()
+
+
 def test_missing_line_fails(book_pdf):
     doc = extract(book_pdf)
-    book = naive_book(doc)
+    book = naive_book(doc, by_line=True)
     del book.sections[0].content[40]
     r = checks.run(doc, book)
     assert status(r, "происхождение") == checks.FAIL
@@ -43,9 +55,9 @@ def test_extra_dropped_is_reported(book_pdf):
     doc = extract(book_pdf)
     book = naive_book(doc)
     gone = book.sections[0].content.pop(0)
-    r = checks.run(doc, book, extra_dropped={gone.sources[0]: "печатное оглавление"})
+    r = checks.run(doc, book, extra_dropped={s: "печатное оглавление" for s in gone.sources})
     assert r.status == checks.OK, r.markdown()
-    assert "печатное оглавление: 1" in r.markdown()
+    assert f"печатное оглавление: {len(gone.sources)}" in r.markdown()
 
 
 def _doc(*texts):

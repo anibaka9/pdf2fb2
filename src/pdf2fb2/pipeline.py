@@ -335,6 +335,8 @@ def convert(
             extra_dropped=built.dropped,
             extra_checks=[rules_check, *extra],
             structure=built.structure,
+            pdf=pdf,
+            witness_cache=job.dir / "witness",
         )
 
     report = run_checks()

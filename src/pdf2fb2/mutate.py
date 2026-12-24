@@ -83,6 +83,7 @@ class Base:
     asm: object  # pipeline.Assembled
     pre: list[checks.Check]  # проверки до сборки (распознавание)
     report: checks.Report | None = None
+    cache: Path | None = None  # кэш свидетелей задания: картинки страниц мутация не меняет
 
     @property
     def book(self) -> Book:
@@ -100,7 +101,7 @@ def load_base(pdf: Path, work: Path) -> Base:
     if pages_to_ocr(doc):
         doc, ocr_check = job.ocr(doc, None)
         pre.append(ocr_check)
-    base = Base(pdf, doc, assemble(doc, pdf), pre)  # сборка IR не меняет
+    base = Base(pdf, doc, assemble(doc, pdf), pre, cache=job.dir / "witness")  # IR не меняется
     base.report = report_for(base, base.doc, base.asm, base.book)
     return base
 
@@ -132,6 +133,8 @@ def report_for(
             extra_dropped=asm.built.dropped if dropped is None else dropped,
             extra_checks=[asm.rules_check(), *base.pre, *asm.checks, detector(book)],
             structure=asm.built.structure,
+            pdf=base.pdf,
+            witness_cache=base.cache,
         )
 
 
@@ -373,8 +376,10 @@ def m_p2(base: Base, rng: random.Random, share: float) -> Mutant:
     """P2: на доле страниц каждая строка абзаца — отдельный абзац (обрывки)."""
     book = copy.deepcopy(base.book)
     pages = sorted({page_of(p.sources) for p in body_paras(book) if len(p.sources) >= 2})
+    n0 = len(body_paras(book))
     sites, broken = fragment(book, _lines(base.doc), set(pick(rng, pages, share)), "P2")
-    exp = {"форма абзацев": {"broken_n": broken}}
+    new = len(body_paras(book)) - n0  # новые абзацы — почти все строки посреди фразы
+    exp = {"форма абзацев": {"broken_n": broken}, "обрывки": {"line_paras": new}}
     return _mutant(MUTS["P2"], share, sites=sites, expect=exp, book=book)
 
 
@@ -608,13 +613,15 @@ def _ir_pages(base: Base, rng: random.Random, share: float) -> tuple[Doc, set[in
 def m_t3_pua(base: Base, rng: random.Random, share: float) -> Mutant:
     """T3: в текстовом слое доли страниц цифры — символы частного использования (U+F630…)."""
     doc, chosen = _ir_pages(base, rng, share)
-    sites = []
+    sites, n = [], 0
     for ln in doc.lines:
         if ln.page in chosen and ln.role == BODY and re.search(r"\d", ln.text):
             for s in ln.spans:
+                n += len(re.findall(r"\d", s.text))
                 s.text = re.sub(r"\d", lambda m: chr(PUA0 + int(m.group())), s.text)
             sites.append(Site("T3", ln.page + 1, f"цифры строки {ln.id}"))
-    return _mutant(MUTS["T3-pua"], share, sites=sites, doc=doc)
+    exp = {"символы": {"bad": n}}
+    return _mutant(MUTS["T3-pua"], share, sites=sites, doc=doc, expect=exp)
 
 
 def _garble(text: str, rng: random.Random, p: float) -> tuple[str, int]:
@@ -712,7 +719,8 @@ def m_t5_unknown(base: Base, rng: random.Random, share: float) -> Mutant:
             out.append(new)
             sites.append(Site("T5", ln.page + 1, f"«{ADDRESS}» внизу страницы"))
     doc.lines = out
-    return _mutant(MUTS["T5-unknown"], share, sites=sites, doc=doc)
+    exp = {"колонтитулы без разметки": {"leaked": len(sites)}}
+    return _mutant(MUTS["T5-unknown"], share, sites=sites, doc=doc, expect=exp)
 
 
 def m_d1(base: Base, rng: random.Random, share: float) -> Mutant:
@@ -1098,11 +1106,15 @@ def m_b1(base: Base, rng: random.Random, share: float) -> Mutant:
 # --- каталог мутаций ---------------------------------------------------------------------------
 
 _PROV = ("происхождение", "покрытие слов")
+# свидетели (этап 20, шаг 4)
+_IMG, _FRAG = "сверка с картинкой", "обрывки"
+_T3 = ("символы", _IMG)
+_T5 = ("колонтитулы", "колонтитулы без разметки")
 MUTS: dict[str, Mutation] = {
     m.name: m
     for m in [
         Mutation("P1", "P1", "book", ("форма абзацев",), m_p1, "абзац разорван посреди фразы"),
-        Mutation("P2", "P2", "book", ("форма абзацев",), m_p2, "абзацы страницы построчно"),
+        Mutation("P2", "P2", "book", ("форма абзацев", _FRAG), m_p2, "абзацы построчно"),
         Mutation("P3", "P3", "book", ("форма абзацев",), m_p3, "короткий абзац вклеен в фразу"),
         Mutation("P4", "P4", "book", ("форма абзацев",), m_p4, "перенос не склеен «ab- cd»"),
         Mutation("T1", "T1", "book", _PROV, m_t1, "последняя строка абзаца потеряна"),
@@ -1110,8 +1122,8 @@ MUTS: dict[str, Mutation] = {
         Mutation("T1", "T1-figure", "book", _PROV, m_t1_figure, "строка ушла в рисунок"),
         Mutation("T2", "T2", "book", (*_PROV, "лишний текст"), m_t2, "абзац задвоен"),
         Mutation("T2", "T2-model", "book", ("лишний текст",), m_t2_model, "дописана фраза"),
-        Mutation("T3", "T3-pua", "ir", (), m_t3_pua, "цифры → U+F630… в текстовом слое"),
-        Mutation("T3", "T3-ocr", "ir", (), m_t3_ocr, "буквы плохого OCR в текстовом слое"),
+        Mutation("T3", "T3-pua", "ir", _T3, m_t3_pua, "цифры → U+F630… в текстовом слое"),
+        Mutation("T3", "T3-ocr", "ir", _T3, m_t3_ocr, "буквы плохого OCR в текстовом слое"),
         Mutation(
             "T3",
             "T3-book",
@@ -1122,8 +1134,8 @@ MUTS: dict[str, Mutation] = {
             control=True,
         ),
         Mutation("T4", "T4", "book", (), m_t4, "соседние абзацы переставлены"),
-        Mutation("T5", "T5-known", "ir", ("колонтитулы",), m_t5_known, "колонтитул узнан не везде"),
-        Mutation("T5", "T5-unknown", "ir", ("колонтитулы",), m_t5_unknown, "адрес не узнан"),
+        Mutation("T5", "T5-known", "ir", _T5, m_t5_known, "колонтитул узнан не везде"),
+        Mutation("T5", "T5-unknown", "ir", _T5, m_t5_unknown, "адрес не узнан"),
         Mutation("N1", "N1", "book", ("сноски",), m_n1, "сноска — абзац, метка — цифра"),
         Mutation("N2", "N2", "book", ("сноски",), m_n2, "примечания — раздел в конце"),
         Mutation("S1", "S1", "book", ("структура",), m_s1, "заголовок снят"),
@@ -1131,12 +1143,14 @@ MUTS: dict[str, Mutation] = {
         Mutation("S3", "S3", "book", ("структура",), m_s3, "раздел вложен в предыдущий"),
         Mutation("S4", "S4", "book", ("структура",), m_s4, "начало раздела — в предыдущем"),
         Mutation("S5", "S5", "book", ("структура",), m_s5, "заголовок обрезан"),
-        Mutation("F1", "F1", "book", (), m_f1, "рисунок → надписи абзацами"),
+        Mutation("F1", "F1", "book", (_FRAG,), m_f1, "рисунок → надписи абзацами"),
         Mutation("F1", "F1-raster", "book", (), m_f1_raster, "рисунок пропал"),
         Mutation("F2", "F2", "book", (), m_f2, "таблица → абзацы по рядам"),
         Mutation("F3", "F3", "book", (DETECTOR,), m_f3, "ряды таблицы разрезаны"),
         Mutation("B1", "B1", "book", ("виды блоков",), m_b1, "обычный текст — врезка"),
-        Mutation("D1", "D1", "ir", ("распознавание",), m_d1, "чужой OCR-слой: буквы и строки"),
+        Mutation(
+            "D1", "D1", "ir", ("распознавание", _IMG, _FRAG), m_d1, "чужой OCR-слой: буквы и строки"
+        ),
     ]
 }
 

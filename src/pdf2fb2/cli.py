@@ -54,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--samples",
         type=Path,
         default=Path("~/books/samples"),
-        help="где искать эталоны (outlines/, blocks/)",
+        help="где искать эталоны (outlines/, blocks/, assertions/, gold/)",
     )
     bench.add_argument("--no-llm", action="store_true", help="без моделей")
     bench.add_argument("--force", action="store_true", help="пересчитать разведку и OCR")
@@ -69,6 +69,14 @@ def build_parser() -> argparse.ArgumentParser:
     asr.add_argument("fb2", type=Path)
     asr.add_argument("file", type=Path, help="файл утверждений")
     asr.add_argument("--all", action="store_true", help="показать и выполненные")
+    rg = sub.add_parser(
+        "refgold", help="эталоны справочного набора из исходников (docs/evals.md, разд. 9)"
+    )
+    rg.add_argument("names", nargs="*", help="книги из manifest.toml (по умолчанию все)")
+    rg.add_argument("--root", type=Path, default=Path("~/books/reference"))
+    rev = sub.add_parser("refeval", help="оценить FB2 по эталону справочного набора")
+    rev.add_argument("fb2", type=Path)
+    rev.add_argument("gold", type=Path, help="gold/<имя>.json")
     mut = sub.add_parser(
         "mutate", help="мутации: насколько отчёт ловит каждый класс дефекта (docs/evals.md)"
     )
@@ -173,11 +181,31 @@ def main(argv: list[str] | None = None) -> int:
         print()
         if line := b.classes(result):
             print(line + "\n")
+        if line := b.slices(result):
+            print(line + "\n")
         if prev is not None:
             print(b.diff(json.loads(prev.read_text(encoding="utf-8")), result))
         else:
             print("прошлого прогона нет — сравнивать не с чем")
         print(f"\nитог: {path}")
+        return 0
+    if args.command == "refgold":
+        from pdf2fb2 import refgold
+
+        refgold.build_all(args.root.expanduser(), args.names or None)
+        return 0
+    if args.command == "refeval":
+        import json
+
+        from pdf2fb2 import refeval
+
+        r = refeval.score(args.fb2, args.gold)
+        ex = r.pop("examples", {})
+        print(json.dumps(r, ensure_ascii=False, indent=1))
+        for k, v in ex.items():
+            print(f"\n{k}:")
+            for x in v:
+                print(f"  {x}")
         return 0
     if args.command == "assertions":
         from pdf2fb2 import assertions as asr

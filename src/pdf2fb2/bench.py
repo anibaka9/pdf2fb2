@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
-from pdf2fb2 import assertions, blockref
+from pdf2fb2 import assertions, blockref, refeval
 from pdf2fb2.checks import ADVISORY
 
 SAMPLES = Path("~/books/samples").expanduser()
@@ -49,6 +49,18 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "struct_model_rejected": ("модель: правок отклонено", None),
     "blocks_hit": ("блоки: примеров эталона на месте", True),
     "blocks_false": ("блоки: обычный текст ушёл в блок", False),
+    "ref_text_dist": ("эталон: расхождение текста", False),
+    "ref_missing": ("эталон: пропущено", False),
+    "ref_extra": ("эталон: лишнее", False),
+    "ref_order": ("эталон: не на месте", False),
+    "ref_service": ("эталон: служебное", False),
+    "ref_para_f1": ("эталон: абзацы F1", True),
+    "ref_para_broken": ("эталон: абзацы разорваны", False),
+    "ref_para_glued": ("эталон: абзацы склеены", False),
+    "ref_head_recall": ("эталон: заголовки, полнота", True),
+    "ref_head_precision": ("эталон: заголовки, точность", True),
+    "ref_head_levels": ("эталон: заголовки, уровни", True),
+    "ref_notes_f1": ("эталон: сноски F1", True),
     "assert_passed": ("утверждений выполнено", True),
     "assert_total": ("утверждений", None),
     "notes": ("сносок", None),
@@ -100,7 +112,24 @@ def find_reference(directory: Path, stem: str, suffix: str = ".txt") -> Path | N
 SCORERS: dict[str, Callable[[Path, Path], dict] | None] = {
     "blocks": blockref.score,
     "assertions": assertions.score,
+    "gold": refeval.score,
 }
+# расширение файла эталона, если не .txt: эталон справочного набора (`refgold.py`) — JSON
+SUFFIX = {"gold": ".json"}
+REF_KEYS = (
+    "text_dist",
+    "missing",
+    "extra",
+    "order",
+    "service",
+    "para_f1",
+    "para_broken",
+    "para_glued",
+    "head_recall",
+    "head_precision",
+    "head_levels",
+    "notes_f1",
+)
 
 
 def revision() -> str:
@@ -216,7 +245,7 @@ def run_book(pdf: Path, work: Path, llm: bool, samples: Path, force: bool = Fals
             outline_extra=sc.extra[:20],
         )
     for kind, scorer in SCORERS.items():
-        ref = find_reference(samples / kind, pdf.stem)
+        ref = find_reference(samples / kind, pdf.stem, SUFFIX.get(kind, ".txt"))
         if ref is None:
             continue
         row[kind] = scorer(out, ref) if scorer else {"reference": ref.name, "scored": False}
@@ -226,6 +255,9 @@ def run_book(pdf: Path, work: Path, llm: bool, samples: Path, force: bool = Fals
     sc = row.get("assertions") or {}
     if sc.get("scored"):
         row.update(assert_passed=sc["passed"], assert_total=sc["total"])
+    sc = row.get("gold") or {}
+    if sc.get("scored"):
+        row.update({f"ref_{k}": sc.get(k) for k in REF_KEYS})
     return row
 
 
@@ -313,6 +345,8 @@ PERCENT = ("coverage", "extra", "broken", "hyphen", "broken_inner")
 def _fmt(key: str, v, precise: bool = False) -> str:
     if v is None:
         return "—"
+    if key.startswith("ref_") and key not in ("ref_para_broken", "ref_para_glued"):
+        return f"{v:.2%}" if precise else f"{v:.1%}"
     if key in PERCENT or key.startswith("outline_"):
         if precise:
             return f"{v:.3%}"
@@ -357,6 +391,7 @@ def table(result: dict) -> str:
             "утв.",
             lambda b: f"{b['assert_passed']}/{b['assert_total']}" if "assert_total" in b else "—",
         ),
+        ("эталон: текст/абз./загол./сноски", _ref_cell),
         (
             "сноски",
             lambda b: (
@@ -390,6 +425,37 @@ def table(result: dict) -> str:
     lines = ["| " + " | ".join(r) + " |" for r in rows]
     lines.insert(1, "|" + "|".join("---" for _ in cols) + "|")
     return "\n".join(lines)
+
+
+def _ref_cell(b: dict) -> str:
+    if b.get("ref_text_dist") is None:
+        return "—"
+
+    def pc(k: str) -> str:
+        v = b.get(k)
+        return "—" if v is None else f"{v:.0%}"
+
+    return (
+        f"{b['ref_text_dist']:.1%} / {pc('ref_para_f1')} / {pc('ref_head_recall')}"
+        f" / {pc('ref_notes_f1')}"
+    )
+
+
+def slices(result: dict) -> str:
+    """Эталонные метрики справочного набора по срезам (средние по книгам)."""
+    rows = refeval.by_slice([b.get("gold") or {} for b in result["books"]])
+    if not rows:
+        return ""
+    head = ["срез", "книг"] + [label for _, label, _ in refeval.SUMMARY]
+    lines = ["| " + " | ".join(head) + " |", "|" + "|".join("---" for _ in head) + "|"]
+    for name in sorted(rows, key=lambda n: (n == "все", n)):
+        r = rows[name]
+        cells = [name, str(r["books"])]
+        for key, _, _ in refeval.SUMMARY:
+            v = r.get(key)
+            cells.append("—" if v is None else f"{v:.1%}")
+        lines.append("| " + " | ".join(cells) + " |")
+    return "Эталон по срезам:\n" + "\n".join(lines)
 
 
 def classes(result: dict) -> str:

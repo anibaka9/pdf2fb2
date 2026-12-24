@@ -5,17 +5,19 @@
 // `data-s="i"`, [страница, x0, y0, x1, y1] в пунктах PDF или [страница] (место не известно).
 // У книги без карты (собранной до неё) — только якоря страниц `page-N`.
 //
-// Загрузка страниц (замеры — decisions.md): грузятся только страницы рядом с видимыми, не
-// больше трёх разом, ближние к текущей — первыми; ушедшие из вида при быстрой прокрутке
-// отменяются, иначе на медленной сети нужная страница ждёт за всеми пролистанными. Если
-// сеть медленная (по прошлым загрузкам чёткая страница шла бы дольше 0,4 с) или скорость
-// ещё не известна, сначала идёт превью шириной 400 (≈ 30 КБ), потом чёткая.
+// Загрузка страниц (замеры — decisions.md): грузятся только страницы рядом с видимыми,
+// ближние к текущей — первыми, не больше трёх разом; ушедшие из вида при быстрой прокрутке
+// и вытесненные более нужными отменяются, иначе на медленной сети нужная страница ждёт за
+// всеми пролистанными. Если сеть медленная (по прошлым загрузкам чёткая страница шла бы
+// дольше 0,4 с) или скорость ещё не известна — по одной загрузке и сначала превью шириной
+// 400 (≈ 30 КБ), потом чёткая.
 (() => {
   const btn = document.getElementById('pdfbtn');
   const WIDTHS = [400, 800, 1200, 1600];
   let data = null, pane = null, on = false, cur = -1, raf = 0, anchors = null, byPage = null;
   const near = new Set(), loading = new Map();  // страницы рядом с видимыми; загрузки
   let pumpTimer = 0, bps = 0, bigSize = 0;  // скорость сети (байт/с), размер чёткой страницы
+  let lastPage = -1, lastMove = 0;  // текущая страница и когда она сменилась
 
 
   async function toggle(v) {
@@ -78,23 +80,36 @@
   }
 
   function pump() {
-    for (const [d, img] of loading) {
-      if (!near.has(d)) { img.src = ''; loading.delete(d); }  // отмена
-    }
     const c = currentPage();
+    // быстрая прокрутка: текущая страница сменилась меньше 150 мс назад — ничего не начинать.
+    // Отмена не спасает: начатые загрузки успевают занять канал, и после остановки нужная
+    // страница ждёт за ними (3G: 5,5 с на превью в 30 КБ)
+    const now = performance.now();
+    if (c !== lastPage) { lastPage = c; lastMove = now; }
+    if (now - lastMove < 150) { schedule(); return; }
     const want = width();
-    const order = [...near].sort((a, b) => Math.abs(a.n - c) - Math.abs(b.n - c));
-    for (const d of order) {
-      if (loading.size >= 3) break;
-      if (loading.has(d) || +(d.dataset.w || 0) >= want) continue;
-      const slow = !bps || bigSize / bps > 0.4;  // скорость ещё не известна — превью
-      fetchPage(d, !d.dataset.w && slow && want > WIDTHS[0] ? WIDTHS[0] : want);
+    // очередь: ближние к текущей странице первыми; страница без картинки важнее, чем
+    // чёткая версия уже показанной (как страница на две дальше)
+    const rank = d => Math.abs(d.n - c) + (d.dataset.w ? 2 : 0);
+    const order = [...near].filter(d => +(d.dataset.w || 0) < want);
+    order.sort((a, b) => rank(a) - rank(b));
+    // на медленной сети — по одной: три загрузки разом делят канал, и текущая ждёт втрое дольше
+    const slow = !bps || bigSize / bps > 0.4;  // скорость ещё не известна — как медленная
+    const top = new Set(order.slice(0, slow ? 1 : 3));
+    for (const [d, img] of loading) {  // ушедшие из вида и вытесненные важнее — отмена
+      if (!top.has(d)) { img.onload = img.onerror = null; img.src = ''; loading.delete(d); }
+    }
+    for (const d of top) {
+      if (loading.has(d)) continue;
+      fetchPage(d, !d.dataset.w && slow && want > WIDTHS[0] ? WIDTHS[0] : want, d.n === c);
     }
   }
 
-  function fetchPage(d, w) {
+  function fetchPage(d, w, current) {
     const img = new Image();
     img.alt = '';
+    // текущая страница — раньше картинок книги в тексте слева, которые грузятся одновременно
+    img.fetchPriority = current ? 'high' : 'low';
     const url = `pdf/${d.n + 1}/${w}`;
     const t0 = performance.now();
     img.onload = () => {

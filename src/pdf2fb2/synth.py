@@ -386,8 +386,8 @@ def assemble(rc: dict, root: Path = ROOT) -> tuple[str, list[Item]]:
             if want_note and len(words) > 12:
                 wi = rng.randrange(4, len(words) - 3)
                 ntext = notes_pool.pop()
-                if "split" in feat and rng.random() < 0.5:
-                    ntext = " ".join([ntext] + [notes_pool.pop() for _ in range(3)])
+                if "split" in feat and rng.random() < 0.7:
+                    ntext = " ".join([ntext] + [notes_pool.pop() for _ in range(rng.randint(4, 6))])
                 if "endnotes" in feat:
                     endnotes.append((wi, ntext))
                 it.notes[wi] = ntext
@@ -655,6 +655,11 @@ class Setter:
         sp_extra = 0.0
         if align == "justify" and not ln.last and n > 1:
             sp_extra = free / (n - 1)
+            # пробел шире трёх обычных — так не верстают: строка остаётся неполной
+            # (как недобитая строка TeX), иначе PyMuPDF режет её на куски
+            r0 = ln.boxes[0].runs[0]
+            if sp_extra > 2 * self.measure(" ", r0.font, r0.size):
+                sp_extra = 0.0
         if align == "center":
             x += free / 2
         elif align == "right":
@@ -706,7 +711,7 @@ class Setter:
                         break
                     used += x[1]
                     fit += 1
-                if fit >= 3 and self.y + h <= self.bottom():
+                if fit >= 2 and self.y + h <= self.bottom():
                     self.page["fn"] += notes[:fit]
                     rest = notes[fit:]
                     if rest:
@@ -843,7 +848,7 @@ class Setter:
                 yy += self.lh(size) * 0.95
                 ln.last = True
                 self.draw_line(ln, x, yy, width, "left" if recto else "right")
-            top = yy + 6
+            top = yy + 14
             self.page["margin_y"] = top
             self.traps.append(
                 {
@@ -1316,6 +1321,8 @@ def assertions_of(items: list[Item], S: Setter, rc: dict, gold: dict) -> list[st
     seen: set[str] = set()
 
     def add(line: str) -> None:
+        if '""' in line or '="" ' in line:  # фраза без слов — не утверждение
+            return
         if line not in seen:
             seen.add(line)
             out.append(line)
@@ -1403,3 +1410,74 @@ def build_all(root: Path = ROOT, names: list[str] | None = None, log=print) -> l
         man.append(f'slice = "{slice_of(rc["name"])}"')
     (root / "manifest.toml").write_text("\n".join(man) + "\n", encoding="utf-8")
     return res
+
+
+# --- разбор прогона bench -----------------------------------------------------------------
+
+# какой проверкой отчёта отвечает за класс — из каталога (`caught[].check`); для классов, у
+# которых там пусто, — по смыслу (как в разд. 9: «зелёный» — все отвечающие проверки ✅)
+EXTRA_CHECKS = {
+    "P1": ["форма абзацев", "обрывки"],
+    "P4": ["форма абзацев"],
+    "N1": ["сноски"],
+    "N2": ["сноски"],
+    "N3": ["сноски"],
+    "B2": ["виды блоков"],
+    "B4": ["виды блоков"],
+    "F2": ["виды блоков"],
+    "S5": ["структура"],
+    "D1": ["сверка с картинкой", "обрывки"],
+    "T3": ["символы"],
+    "T5": ["колонтитулы", "колонтитулы без разметки", "лишний текст"],
+}
+
+
+def responsible(cls: str, catalog: dict | None = None) -> list[str]:
+    from pdf2fb2 import defects
+
+    catalog = catalog if catalog is not None else defects.load()
+    d = catalog.get(cls)
+    names = [c["check"] for c in (d.caught if d else []) if c.get("check")]
+    return list(dict.fromkeys(names + EXTRA_CHECKS.get(cls, [])))
+
+
+def analyze(result: dict) -> dict:
+    """Итог `bench` по синтетике → по видам и классам: выполнено утверждений, и где отчёт
+    зелёный (все проверки, отвечающие за класс, ✅), а утверждения класса не выполнены."""
+    from pdf2fb2 import defects
+
+    catalog = defects.load()
+    by_kind: dict[str, dict] = {}
+    by_class: dict[str, list[int]] = {}
+    green_bad: list[dict] = []
+    for b in result["books"]:
+        kind = slice_of(b["name"])
+        k = by_kind.setdefault(kind, {"books": 0, "passed": 0, "total": 0, "status": []})
+        k["books"] += 1
+        k["status"].append(b.get("status"))
+        sc = b.get("assertions") or {}
+        k["passed"] += sc.get("passed", 0)
+        k["total"] += sc.get("total", 0)
+        checks = b.get("checks") or {}
+        for cls, (ok, total) in (sc.get("by_class") or {}).items():
+            row = by_class.setdefault(cls, [0, 0])
+            row[0] += ok
+            row[1] += total
+            if ok < total:
+                resp = [c for c in responsible(cls, catalog) if c in checks]
+                st = {c: checks[c] for c in resp}
+                if all(v == "ok" for v in st.values()):
+                    fails = [
+                        r["line"] for r in sc.get("results", []) if r["cls"] == cls and not r["ok"]
+                    ]
+                    green_bad.append(
+                        {
+                            "book": b["name"],
+                            "class": cls,
+                            "failed": total - ok,
+                            "total": total,
+                            "checks": st,
+                            "example": fails[:2],
+                        }
+                    )
+    return {"by_kind": by_kind, "by_class": by_class, "green_bad": green_bad}

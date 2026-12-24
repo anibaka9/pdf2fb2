@@ -140,6 +140,7 @@ def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
     block_start: list[int] = []
     heads: list[tuple[int, str]] = []
     soft: set[int] = set()
+    prev_head = False
     for b in gold["blocks"]:
         block_start.append(len(tokens))
         t = toks(b["text"])
@@ -150,7 +151,13 @@ def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
         tokens += t
         opt += [bool(b.get("opt"))] * len(t)
         if b["k"] == "h" and not b.get("opt") and b["text"].strip():
-            heads.append((int(b.get("level", 1)), b["text"]))
+            # заголовок из двух подряд («CHAPTER I» + «FED UP») — один, как в книге
+            if heads and prev_head:
+                heads[-1] = (heads[-1][0], heads[-1][1] + " / " + b["text"])
+            else:
+                heads.append((int(b.get("level", 1)), b["text"]))
+        if t:
+            prev_head = b["k"] == "h" and not b.get("opt")
     notes = []
     for n in gold.get("notes", []):
         bi = n["block"]
@@ -159,7 +166,16 @@ def gold_side(gold: dict) -> tuple[Side, list[dict], list[tuple[int, str]]]:
     return Side(tokens, starts, opt, soft), notes, heads
 
 
-def book_side(fb2: Path) -> tuple[Side, list[dict]]:
+_BIBLIO = re.compile(r"^\W*(references|bibliography|literatur|литература|список литер)", re.I)
+
+
+def has_biblio(gold: dict) -> bool:
+    return any(b["k"] == "h" and _BIBLIO.match(b["text"]) for b in gold["blocks"])
+
+
+def book_side(fb2: Path, drop_biblio: bool = False) -> tuple[Side, list[dict]]:
+    """Слова основного текста книги и её сноски. `drop_biblio` — без раздела «References»
+    (до следующего заголовка): в эталоне его нет, если pandoc не прочёл `.bbl`."""
     from pdf2fb2.assertions import NOTE, load_book
 
     book = load_book(fb2)
@@ -167,9 +183,14 @@ def book_side(fb2: Path) -> tuple[Side, list[dict]]:
     starts: set[int] = set()
     refs: dict[str, list[int]] = defaultdict(list)
     note_text: dict[str, list[str]] = defaultdict(list)
+    skipping = False
     for b in book.blocks:
         if b.notes:
             note_text[b.note_id] += toks(b.text)
+            continue
+        if drop_biblio and "title" in b.anc:
+            skipping = bool(_BIBLIO.match(b.text))
+        if skipping:
             continue
         parts = b.marked.split(NOTE)
         t0 = len(tokens)
@@ -309,34 +330,49 @@ def note_metrics(gnotes: list[dict], bnotes: list[dict], pairs) -> dict:
         best = min(near, key=lambda x: abs(x - i))
         return g2b[best] + (i - best) if abs(best - i) <= 3 else None
 
-    # кандидаты по тексту; одна сноска книги — одной сноске эталона
-    cands = []
-    index: dict[str, list[int]] = defaultdict(list)
+    # сначала — по месту ссылки (одинаковых по тексту сносок бывает много: «Qur'án 2:255»),
+    # потом оставшиеся — только по тексту; одна сноска книги — одной сноске эталона
+    by_pos: dict[int, list[int]] = defaultdict(list)
     for k, bn in enumerate(bnotes):
-        for w in set(bn["tokens"]):
-            index[w].append(k)
-    for gi, gn in enumerate(gnotes):
-        seen = Counter()
-        for w in set(gn["tokens"]):
-            if len(index.get(w, ())) < 200:
-                seen.update(index.get(w, ()))
-        for k, _ in seen.most_common(5):
-            s = _sim(gn["tokens"], bnotes[k]["tokens"])
-            if s >= 0.5:
-                cands.append((s, gi, k))
-    cands.sort(reverse=True)
+        for a in bn["anchors"]:
+            by_pos[a].append(k)
     used_g: set[int] = set()
     used_b: set[int] = set()
-    text_ok = anchored = 0
+    anchored = 0
+    for gi, gn in enumerate(gnotes):
+        want = mapped(gn["anchor"])
+        if want is None:
+            continue
+        near = {k for d in range(-2, 3) for k in by_pos.get(want + d, ()) if k not in used_b}
+        best = max(near, key=lambda k: _sim(gn["tokens"], bnotes[k]["tokens"]), default=None)
+        if best is not None and _sim(gn["tokens"], bnotes[best]["tokens"]) >= 0.5:
+            used_g.add(gi)
+            used_b.add(best)
+            anchored += 1
+    index: dict[str, list[int]] = defaultdict(list)
+    for k, bn in enumerate(bnotes):
+        if k not in used_b:
+            for w in set(bn["tokens"]):
+                index[w].append(k)
+    cands = []
+    for gi, gn in enumerate(gnotes):
+        if gi in used_g:
+            continue
+        seen: Counter = Counter()
+        for w in set(gn["tokens"]):
+            seen.update(index.get(w, ()))
+        for k, _ in seen.most_common(50):
+            sc = _sim(gn["tokens"], bnotes[k]["tokens"])
+            if sc >= 0.5:
+                cands.append((sc, gi, k))
+    cands.sort(reverse=True)
+    text_ok = anchored
     for _s, gi, k in cands:
         if gi in used_g or k in used_b:
             continue
         used_g.add(gi)
         used_b.add(k)
         text_ok += 1
-        want = mapped(gnotes[gi]["anchor"])
-        if want is not None and any(abs(a - want) <= 2 for a in bnotes[k]["anchors"]):
-            anchored += 1
     r = anchored / len(gnotes) if gnotes else None
     p = anchored / len(bnotes) if bnotes else None
     return {
@@ -354,7 +390,7 @@ def evaluate(fb2: Path, gold: dict, examples: int = 0) -> dict:
     from pdf2fb2 import outline
 
     g, gnotes, heads = gold_side(gold)
-    b, bnotes = book_side(fb2)
+    b, bnotes = book_side(fb2, drop_biblio=not has_biblio(gold))
     pairs = align(g.tokens, b.tokens)
     out: dict = {"slice": gold.get("slice"), "scored": True}
     tm = text_metrics(g, b, pairs)

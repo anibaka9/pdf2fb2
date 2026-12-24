@@ -59,6 +59,8 @@ def run_pandoc(src: Path, fmt: str, replace: list | None = None) -> dict:
         return _pandoc(_to_utf8(data), fmt, src)
     if fmt == "latex":
         tex = data.decode("utf-8", "replace")
+        # лицензия Gutenberg в TeX — окружение PGtext (alltt): pandoc теряет пробелы
+        tex = re.sub(r"\\(begin|end)\{PGtext\}", r"\\\1{verbatim}", tex)
         # apacite: \cite<e.g.>{…} — pandoc теряет весь абзац
         tex = re.sub(r"\\(cite[a-zA-Z]*)<[^>]*>", r"\\\1", tex)
         withbbl = _inline_bbl(tex, src.parent)

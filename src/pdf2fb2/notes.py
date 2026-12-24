@@ -270,7 +270,7 @@ def index_html(root: Path) -> str:
     return _page("Вычитка", f'<p><a href="../">← pdf2fb2</a></p><h1>Вычитка</h1>{body}')
 
 
-HELP = """<details><summary>Как вычитывать</summary>
+HELP = """<details open><summary>Как вычитывать</summary>
 <p>Откройте книгу ссылкой «читать с этого места»: включится режим <b>вычитки</b> и PDF рядом.
 Читайте текст книги, сверяясь со страницей PDF. Где что-то не так — <b>выделите</b> это место
 (на телефоне удобнее просто <b>тапнуть по абзацу</b>) и напишите своими словами, что не так:
@@ -719,8 +719,14 @@ def make(
                 log(f"{b['book']} стр. {p}: {mark} {cls}")
             if not kept:
                 continue
-            books.append({"id": bid, "title": _title(fb2) or b["book"], "pages": kept})
-            key["books"][bid] = {**b, "id": bid, "pages": pages, "kept": kept}
+            books.append({"id": bid, "title": _title(fb2, bid) or b["book"], "pages": kept})
+            key["books"][bid] = {
+                **b,
+                "id": bid,
+                "fb2_sha": _sha(fb2),
+                "pages": pages,
+                "kept": kept,
+            }
     task = {"version": VERSION, "name": out.name, "made": _now(), "books": books}
     (out / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1), "utf-8")
     (out / "key.json").write_text(json.dumps(key, ensure_ascii=False, indent=1), "utf-8")
@@ -734,11 +740,20 @@ def make(
     return task
 
 
-def _title(fb2: Path) -> str:
+def _sha(p: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+
+
+def _title(fb2: Path, bid: str = "") -> str:
+    """«Название — авторы» книги сервиса; без названия (у книги — id задания) — пусто."""
     from pdf2fb2.service import _fb2_meta
 
     t, a = _fb2_meta(fb2)
-    return f"{t} — {a}" if t and a else t
+    if not t or t == bid:
+        return ""
+    return f"{t} — {a}" if a else t
 
 
 def push(folder: Path, server: str) -> str:
@@ -886,6 +901,8 @@ def classify(
     from pdf2fb2.llm import Client, LLMError
 
     export = export or json.loads((folder / "notes.json").read_text(encoding="utf-8"))
+    kp = folder / "key.json"
+    key = json.loads(kp.read_text(encoding="utf-8")) if kp.exists() else {"books": {}}
     prev_path = folder / "classified.json"
     prev = {}
     if prev_path.exists():
@@ -903,6 +920,10 @@ def classify(
             if not st["notes"]:
                 continue
             fb2, pdf, smap, _ = service_book(data, b["id"])
+            sha = key["books"].get(b["id"], {}).get("fb2_sha")
+            if sha and sha != _sha(fb2):
+                # книгу пересобрали после задания: data-s замечаний могли уйти к другим блокам
+                log(f"{b['id']}: FB2 сервиса не тот, что при сборке задания — места сверить")
             ix = BookIndex(pdf, fb2, smap, r.book_map(pdf, fb2))
             for note in st["notes"]:
                 k = (b["id"], note["id"], note["text"])

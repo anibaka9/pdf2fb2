@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
-from pdf2fb2 import blockref
+from pdf2fb2 import assertions, blockref
 from pdf2fb2.checks import ADVISORY
 
 SAMPLES = Path("~/books/samples").expanduser()
@@ -49,6 +49,8 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "struct_model_rejected": ("модель: правок отклонено", None),
     "blocks_hit": ("блоки: примеров эталона на месте", True),
     "blocks_false": ("блоки: обычный текст ушёл в блок", False),
+    "assert_passed": ("утверждений выполнено", True),
+    "assert_total": ("утверждений", None),
     "notes": ("сносок", None),
     "note_refs": ("ссылок на сноски", None),
     "notes_dangling": ("ссылок без сноски", False),
@@ -92,9 +94,13 @@ def find_reference(directory: Path, stem: str, suffix: str = ".txt") -> Path | N
 
 
 # Эталоны других видов (`<samples>/<папка>/<имя>.txt`) → оценщик (FB2, файл эталона) →
-# словарь цифр. Виды блоков (`blocks/`) — `blockref.score`; без оценщика (None) в итоге
-# отмечается только, что эталон есть.
-SCORERS: dict[str, Callable[[Path, Path], dict] | None] = {"blocks": blockref.score}
+# словарь цифр. Виды блоков (`blocks/`) — `blockref.score`, утверждения о страницах
+# (`assertions/`) — `assertions.score`; без оценщика (None) в итоге отмечается только, что
+# эталон есть.
+SCORERS: dict[str, Callable[[Path, Path], dict] | None] = {
+    "blocks": blockref.score,
+    "assertions": assertions.score,
+}
 
 
 def revision() -> str:
@@ -217,6 +223,9 @@ def run_book(pdf: Path, work: Path, llm: bool, samples: Path, force: bool = Fals
     sc = row.get("blocks") or {}
     if sc.get("scored"):
         row.update(blocks_hit=sc["hit"], blocks_found=sc["found"], blocks_false=sc["false"])
+    sc = row.get("assertions") or {}
+    if sc.get("scored"):
+        row.update(assert_passed=sc["passed"], assert_total=sc["total"])
     return row
 
 
@@ -345,6 +354,10 @@ def table(result: dict) -> str:
             lambda b: f"{b['blocks_hit']}/{b['blocks_found']}" if "blocks_hit" in b else "—",
         ),
         (
+            "утв.",
+            lambda b: f"{b['assert_passed']}/{b['assert_total']}" if "assert_total" in b else "—",
+        ),
+        (
             "сноски",
             lambda b: (
                 f"{b.get('notes', '—')}/{b.get('note_refs', '—')}"
@@ -377,6 +390,22 @@ def table(result: dict) -> str:
     lines = ["| " + " | ".join(r) + " |" for r in rows]
     lines.insert(1, "|" + "|".join("---" for _ in cols) + "|")
     return "\n".join(lines)
+
+
+def classes(result: dict) -> str:
+    """Утверждения о страницах по классам дефектов, по всем книгам: «класс: прошло/всего»."""
+    by: dict[str, list[int]] = {}
+    for b in result["books"]:
+        for cls, (ok, total) in ((b.get("assertions") or {}).get("by_class") or {}).items():
+            row = by.setdefault(cls, [0, 0])
+            row[0] += ok
+            row[1] += total
+    if not by:
+        return ""
+    ok = sum(v[0] for v in by.values())
+    total = sum(v[1] for v in by.values())
+    parts = ", ".join(f"{c} {v[0]}/{v[1]}" for c, v in sorted(by.items()))
+    return f"Утверждения: {ok}/{total} — {parts}"
 
 
 def _better(key: str, old, new) -> int:
@@ -435,6 +464,13 @@ def diff(old: dict, new: dict) -> str:
                 totals[0 if s > 0 else 1] += 1
             mark = {1: "↑", -1: "↓", 0: "·"}[s]
             changes.append(f"{mark} {label}: {_fmt(key, a, True)} → {_fmt(key, z, True)}")
+        fixed, broke = assertions.changes(o.get("assertions"), b.get("assertions"))
+        for word, rows in (("сломалось", broke), ("стало выполняться", fixed)):
+            if rows:
+                changes.append(f"  утверждений {word} {len(rows)}:")
+                changes += [f"    [{r['cls']}] {r['key']} — {r['detail']}" for r in rows[:15]]
+                if len(rows) > 15:
+                    changes.append(f"    … ещё {len(rows) - 15}")
         for key, word in (("outline_missing", "пропал из скелета"), ("outline_extra", "лишний")):
             gone = [t for t in b.get(key) or [] if t not in (o.get(key) or [])]
             if gone:

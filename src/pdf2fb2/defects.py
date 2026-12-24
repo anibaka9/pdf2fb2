@@ -1,0 +1,74 @@
+"""Каталог дефектов (`evals/defects.toml`): классы бед книги с весами и тем, кто их ловит.
+
+Каталог — общий язык оценки (`docs/evals.md`, разд. 5.1): утверждения о страницах
+(`assertions.py`) ссылаются на классы по id, bench считает итоги по классам.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CATALOG = Path(__file__).resolve().parents[2] / "evals" / "defects.toml"
+
+WEIGHTS = ("blocker", "major", "minor")
+CATCHERS = ("invariant", "self", "reviewer")
+ID = re.compile(r"^[A-Z]\d+$")
+
+
+@dataclass
+class Defect:
+    id: str
+    name: str
+    description: str
+    weight: str
+    caught: list[dict] = field(default_factory=list)
+    seen: list[dict] = field(default_factory=list)
+
+
+class CatalogError(ValueError):
+    pass
+
+
+def load(path: Path = CATALOG) -> dict[str, Defect]:
+    """Классы по id в порядке файла; ошибка формата — `CatalogError`."""
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    out: dict[str, Defect] = {}
+    for i, d in enumerate(data.get("defect", []), 1):
+        try:
+            item = Defect(
+                id=d["id"],
+                name=d["name"],
+                description=d["description"],
+                weight=d["weight"],
+                caught=list(d.get("caught", [])),
+                seen=list(d.get("seen", [])),
+            )
+        except KeyError as e:
+            raise CatalogError(f"класс №{i}: нет поля {e}") from None
+        if not ID.match(item.id):
+            raise CatalogError(f"{item.id}: id — буква и номер (P1)")
+        if item.id in out:
+            raise CatalogError(f"{item.id}: повтор id")
+        if item.weight not in WEIGHTS:
+            raise CatalogError(f"{item.id}: вес {item.weight!r} не из {WEIGHTS}")
+        for c in item.caught:
+            if c.get("by") not in CATCHERS:
+                raise CatalogError(f"{item.id}: кто ловит {c.get('by')!r} не из {CATCHERS}")
+        for s in item.seen:
+            if not s.get("book") or not s.get("record"):
+                raise CatalogError(f"{item.id}: в «где встречался» нужны book и record")
+        out[item.id] = item
+    return out
+
+
+def summary(catalog: dict[str, Defect]) -> dict[str, list[str]]:
+    """Классы по тому, кто их ловит лучше всего: invariant > self > reviewer > none."""
+    out: dict[str, list[str]] = {k: [] for k in (*CATCHERS, "none")}
+    for d in catalog.values():
+        kinds = {c["by"] for c in d.caught}
+        best = next((k for k in CATCHERS if k in kinds), "none")
+        out[best].append(d.id)
+    return out

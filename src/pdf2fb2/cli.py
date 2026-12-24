@@ -63,6 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="итог, с которым сравнивать (по умолчанию — прошлый на ревизии из main)",
     )
+    asr = sub.add_parser(
+        "assertions", help="проверить FB2 утверждениями о страницах (docs/evals.md)"
+    )
+    asr.add_argument("fb2", type=Path)
+    asr.add_argument("file", type=Path, help="файл утверждений")
+    asr.add_argument("--all", action="store_true", help="показать и выполненные")
     submit = sub.add_parser("submit", help="отправить PDF в сервис и дождаться FB2")
     submit.add_argument("pdf", type=Path)
     submit.add_argument(
@@ -148,12 +154,28 @@ def main(argv: list[str] | None = None) -> int:
         print()
         print(b.table(result))
         print()
+        if line := b.classes(result):
+            print(line + "\n")
         if prev is not None:
             print(b.diff(json.loads(prev.read_text(encoding="utf-8")), result))
         else:
             print("прошлого прогона нет — сравнивать не с чем")
         print(f"\nитог: {path}")
         return 0
+    if args.command == "assertions":
+        from pdf2fb2 import assertions as asr
+
+        parsed = asr.parse(args.file.read_text(encoding="utf-8"), asr.known_classes())
+        for e in parsed.errors:
+            print(f"ошибка: {e}")
+        results = asr.evaluate(args.fb2, parsed)
+        for r in results:
+            if args.all or not r.ok:
+                mark = "✅" if r.ok else "❌"
+                print(f"{mark} {r.assertion.line:>4} [{r.assertion.cls}] {r.assertion.source}")
+                print(f"         {r.detail}")
+        print(f"выполнено {sum(r.ok for r in results)} из {len(results)}")
+        return 1 if parsed.errors else 0
     if args.command == "submit":
         from pdf2fb2.client import submit as send
 

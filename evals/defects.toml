@@ -1,0 +1,388 @@
+# Каталог дефектов: какие бывают беды книги, насколько они мешают читать, где встречались
+# и кто их ловит сейчас. Общий язык оценки (docs/evals.md, разд. 5.1): утверждения о
+# страницах (~/books/samples/assertions/) ссылаются на классы отсюда по id, итоги bench —
+# по классам.
+#
+# Поля класса:
+#   id          — буква группы + номер: T текст, P абзацы, S структура, N сноски,
+#                 B виды блоков, F рисунки, таблицы, формулы, D сканы и OCR, M метаданные
+#   name        — коротко
+#   description — что именно считается этой бедой
+#   weight      — вес для читателя: blocker (книгу нельзя читать или потерян смысл),
+#                 major (заметно мешает на многих страницах), minor (мелочь).
+#                 Веса — предложение Claude, их задаёт человек (чтение на читалке).
+#   caught      — кто ловит в рабочем отчёте сейчас; пустой список — никто:
+#                 by = "invariant" — инвариант, надёжно (происхождение, формат);
+#                 by = "self"      — самосверка с извлечением: слепа к ошибкам извлечения;
+#                 by = "reviewer"  — модель-рецензент, если страница попадёт в выборку;
+#                 check — имя проверки отчёта, note — оговорка.
+#   seen        — где встречался: book (имя PDF без .pdf), pages, record — запись
+#                 docs/decisions.md (дата и начало заголовка), fixed = true — исправлено.
+#
+# Цитат из книг здесь нет (права): только названия и страницы.
+
+[[defect]]
+id = "T1"
+name = "потерян текст"
+description = "Текст страницы PDF не попал в книгу: строка выброшена, ушла в рисунок или не извлечена."
+weight = "blocker"
+caught = [{ by = "invariant", check = "происхождение", note = "после извлечения; текст внутри рисунка не виден" }, { by = "self", check = "покрытие слов" }]
+seen = [
+  { book = "51996537", pages = "", record = "2026-12-21 этап 6", fixed = true, note = "текст в рисунке" },
+]
+
+[[defect]]
+id = "T2"
+name = "текст, которого нет в PDF"
+description = "В книге слова, которых нет на странице: дописала модель, задвоил код."
+weight = "blocker"
+caught = [{ by = "self", check = "покрытие слов", note = "лишний текст" }]
+seen = []
+
+[[defect]]
+id = "T3"
+name = "неверные символы"
+description = "Символы не те, что напечатаны: старинные цифры в символах частного использования (квадратики), куски скобок формул, мусор чужого OCR-слоя."
+weight = "blocker"
+caught = []
+seen = [
+  { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "992 символа U+F6xx вместо цифр" },
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "203 куска скобок" },
+  { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5", note = "слой IA" },
+]
+
+[[defect]]
+id = "T4"
+name = "порядок чтения нарушен"
+description = "Колонки, врезки, подписи стоят не на своём месте в потоке текста."
+weight = "major"
+caught = []
+seen = [
+  { book = "arxiv-bert-2col", pages = "*", record = "2026-12-21 проверка на невиденных PDF", fixed = true },
+  { book = "ru-gindikin-rasskazy", pages = "43-44", record = "2026-12-24 проверка на holdout5", note = "подпись портрета внутри фразы" },
+]
+
+[[defect]]
+id = "T5"
+name = "служебный текст в книге"
+description = "Колонтитулы, адреса, метки страниц оригинала, номера строк, поле arXiv, лицензия Gutenberg внутри последней главы."
+weight = "major"
+caught = [{ by = "self", check = "колонтитулы", note = "только тексты, которые извлечение хоть раз сочло колонтитулом" }]
+seen = [
+  { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "адрес внизу ×166" },
+  { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "×19–22, отчёт теперь видит" },
+  { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "метки «[N]»" },
+  { book = "arxiv-1502.03167-batchnorm", pages = "1", record = "2026-12-24 проверка на holdout5", note = "ID arXiv с поля" },
+  { book = "gut-30155-einstein-relativity", pages = "51-56", record = "2026-12-24 проверка на holdout5", note = "лицензия в гл. 32" },
+]
+
+[[defect]]
+id = "T6"
+name = "диакритика разобрана"
+description = "Знак ударения или седиль стоит отдельным символом рядом с буквой (TeX): «G¨ulc¸ehre»."
+weight = "minor"
+caught = []
+seen = [
+  { book = "arxiv-1502.03167-batchnorm", pages = "9-10", record = "2026-12-24 проверка на holdout5" },
+]
+
+[[defect]]
+id = "P1"
+name = "абзац оборван посреди фразы"
+description = "Фраза продолжается в следующем абзаце: разрыв на метке страницы, тексте сноски, строке врезки, помете на полях, переходе страницы."
+weight = "major"
+caught = [{ by = "self", check = "форма абзацев", note = "только абзацы ≥ 40 знаков" }]
+seen = [
+  { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "≈38% на «[N]»" },
+  { book = "gut-39746-berkeley-works-1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "пометы на полях" },
+  { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "строки врезок" },
+  { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "тексты сносок" },
+]
+
+[[defect]]
+id = "P2"
+name = "обрывки"
+description = "Слово или строка — отдельный абзац; массово — книгу нельзя читать."
+weight = "blocker"
+caught = []
+seen = [
+  { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5", note = "11 тыс." },
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "1174 абзаца < 4 знаков" },
+  { book = "arxiv-1502.03167-batchnorm", pages = "3-4", record = "2026-12-24 проверка на holdout5", note = "рамки алгоритмов, формулы" },
+]
+
+[[defect]]
+id = "P3"
+name = "чужой текст внутри абзаца"
+description = "В абзац вклеены подпись, текст сноски, помета на полях или следующий абзац."
+weight = "major"
+caught = []
+seen = [
+  { book = "ru-gindikin-rasskazy", pages = "43-44", record = "2026-12-24 проверка на holdout5", note = "подпись портрета" },
+  { book = "gut-41572-golden-bough-4", pages = "*", record = "2026-12-24 исправления по проверке на holdout4", fixed = true, note = "сноска в абзаце" },
+  { book = "ru-uspensky-trudy-kn1", pages = "149", record = "2026-12-23 проверка на holdout4", note = "цитата-документ склеена со следующим абзацем" },
+]
+
+[[defect]]
+id = "P4"
+name = "ошибки переноса"
+description = "Перенос не склеен («Batch- Normalized») или склеен неверно; повтор знака на переносе формулы."
+weight = "minor"
+caught = [{ by = "self", check = "форма абзацев", note = "только дефис в конце абзаца" }]
+seen = [
+  { book = "arxiv-1502.03167-batchnorm", pages = "*", record = "2026-12-24 проверка на holdout5", note = "в заголовках" },
+  { book = "ru-gindikin-rasskazy", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«= =»" },
+]
+
+[[defect]]
+id = "P5"
+name = "указатель или оглавление в две колонки построчно"
+description = "Записи указателя имён или печатного оглавления в две колонки разорваны по строкам и перемешаны."
+weight = "minor"
+caught = [{ by = "self", check = "форма абзацев", note = "видит как обрывы, без причины" }]
+seen = [
+  { book = "ru-uspensky-trudy-kn1", pages = "17-140", record = "2026-12-24 исправления по проверке на holdout4" },
+]
+
+[[defect]]
+id = "S1"
+name = "нет нужного заголовка"
+description = "Заголовок главы или раздела не стал заголовком (часто — двухстрочный: номер и название разными строками)."
+weight = "major"
+caught = [{ by = "self", check = "структура", note = "только пункты выбранного источника" }, { by = "reviewer" }]
+seen = [
+  { book = "51996537", pages = "*", record = "2026-12-22 структура книги", fixed = true, note = "гл. 5" },
+  { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "§ 3–6" },
+  { book = "arxiv-2303.12712-sparks-agi", pages = "151", record = "2026-12-23 проверка на holdout4", note = "F.2.2" },
+  { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "PART III" },
+  { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", note = "подразделы" },
+]
+
+[[defect]]
+id = "S2"
+name = "ложный заголовок"
+description = "Подпись, формула, автор статьи, декоративная строка или подпись оси стали заголовком."
+weight = "minor"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«n = 5»" },
+  { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "декоративная строка" },
+  { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "автор статьи" },
+  { book = "arxiv-1502.03167-batchnorm", pages = "1", record = "2026-12-24 проверка на holdout5", note = "ID arXiv" },
+]
+
+[[defect]]
+id = "S3"
+name = "неверная вложенность или уровень"
+description = "Часть вложена в главу, приложения — в последнюю главу, список литературы — подраздел заключения."
+weight = "minor"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "PART II в гл. 17" },
+  { book = "arxiv-1502.03167-batchnorm", pages = "8-11", record = "2026-12-24 проверка на holdout5", note = "References в Conclusion" },
+]
+
+[[defect]]
+id = "S4"
+name = "заголовок не на своём месте"
+description = "Текст заголовка верный, но он стоит не там, где в книге: на строке оглавления, в конце предыдущей главы."
+weight = "major"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "ru-uspensky-trudy-kn1", pages = "12-17", record = "2026-12-23 проверка на holdout4", note = "I–IV на строках оглавления" },
+  { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", note = "вступление главы — в конце предыдущей" },
+]
+
+[[defect]]
+id = "S5"
+name = "заголовок обрезан"
+description = "Двухстрочный заголовок: заголовком стала первая строка, вторая — абзацем."
+weight = "minor"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "×3" },
+]
+
+[[defect]]
+id = "S6"
+name = "дубль заголовка, печатное оглавление текстом"
+description = "Печатный заголовок остался абзацем рядом с заголовком из закладки; печатное оглавление — раздел с номерами страниц."
+weight = "minor"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "×13, CONTENTS" },
+  { book = "ru-novokreshenov", pages = "3", record = "2026-12-24 проверка на holdout5", note = "СОДЕРЖАНИЕ" },
+]
+
+[[defect]]
+id = "S7"
+name = "номер раздела потерян"
+description = "Заголовок без своего номера («Expected Value» вместо «6.1 Expected Value»)."
+weight = "minor"
+caught = []
+seen = [
+  { book = "arxiv-1502.03167-batchnorm", pages = "2", record = "2026-12-24 проверка на holdout5" },
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "6.1, 9.1" },
+]
+
+[[defect]]
+id = "N1"
+name = "сноски не распознаны"
+description = "Метки остались цифрами в тексте, тексты сносок — абзацами посреди главы."
+weight = "major"
+caught = [{ by = "self", check = "сноски", note = "надстрочные без ссылки; метка после пунктуации и «¹⁾» не считаются" }]
+seen = [
+  { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "177 меток, 0 сносок" },
+  { book = "gut-39746-berkeley-works-1", pages = "109", record = "2026-12-23 проверка на holdout4" },
+  { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "метки после точки" },
+]
+
+[[defect]]
+id = "N2"
+name = "концевые примечания не связаны"
+description = "Раздел примечаний в конце главы или книги — обычные абзацы, ссылок из текста нет."
+weight = "major"
+caught = []
+seen = [
+  { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "NOTES по главам" },
+  { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«¹⁾», Notes по главам" },
+]
+
+[[defect]]
+id = "B1"
+name = "ложный вид блока"
+description = "Обычный текст стал врезкой, стихами, письмом, эпиграфом."
+weight = "minor"
+caught = [{ by = "self", check = "виды блоков", note = "частично" }]
+seen = [
+  { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "~110 ложных врезок" },
+  { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "ложные стихи и письма" },
+  { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "указатель — стихи" },
+]
+
+[[defect]]
+id = "B2"
+name = "блок не выделен"
+description = "Врезка, эпиграф, подпись эпиграфа, цитата-документ, стихи остались обычными абзацами."
+weight = "minor"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "gut-55225-victor-serenus", pages = "*", record = "2026-12-23 образцы для этапа 17", note = "письма" },
+  { book = "ru-gindikin-rasskazy", pages = "43", record = "2026-12-24 проверка на holdout5", note = "подпись эпиграфа" },
+  { book = "arxiv-2303.12712-sparks-agi", pages = "6", record = "2026-12-23 проверка на holdout4", note = "рамка построчно" },
+]
+
+[[defect]]
+id = "B3"
+name = "блок разрезан или с чужими границами"
+description = "Шапка врезки отдельно от тела, последний абзац выпал из врезки, диалог раздроблен на цитаты из одной строки, строфа разрезана."
+weight = "minor"
+caught = [{ by = "self", check = "виды блоков", note = "границы" }]
+seen = [
+  { book = "openstax-us-history", pages = "*", record = "2026-12-23 проверка на holdout4", note = "шапки врезок" },
+  { book = "arxiv-2303.12712-sparks-agi", pages = "*", record = "2026-12-23 проверка на holdout4", note = "«GPT-4:» отдельно" },
+  { book = "gut-35434-above-the-snow-line", pages = "*", record = "2026-12-23 проверка на holdout4", note = "цитата в два абзаца" },
+]
+
+[[defect]]
+id = "B4"
+name = "помета на полях не на месте"
+description = "Рубрика или помета на полях стоит в потоке (разрывает фразу) или оформлена не так, как решил человек: частые рубрики — subtitle перед своим абзацем, редкие заметки — сноской."
+weight = "minor"
+caught = [{ by = "self", check = "виды блоков", note = "блок посреди абзаца" }, { by = "reviewer" }]
+seen = [
+  { book = "gut-39746-berkeley-works-1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true },
+  { book = "gut-41572-golden-bough-4", pages = "*", record = "2026-12-24 исправления по проверке на holdout4", fixed = true },
+]
+
+[[defect]]
+id = "F1"
+name = "рисунок потерян, подписи стали текстом"
+description = "Векторный график или схема не попали в книгу, подписи осей и узлов — абзацы или заголовки."
+weight = "major"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "850 абзацев чисел" },
+  { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "«Chain Chain»" },
+]
+
+[[defect]]
+id = "F2"
+name = "таблица стала абзацами"
+description = "Таблица без линеек — строка чисел или абзац на ячейку."
+weight = "major"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "табл. 3.1" },
+  { book = "arxiv-1502.03167-batchnorm", pages = "7-8", record = "2026-12-24 проверка на holdout5", note = "рис. 4–5" },
+]
+
+[[defect]]
+id = "F3"
+name = "таблица разорвана по рядам"
+description = "Ячейка разрезана на два ряда, слова и фразы рвутся между рядами."
+weight = "major"
+caught = [{ by = "self", check = "переделка", note = "разрывы ячеек" }, { by = "reviewer" }]
+seen = [
+  { book = "51996537", pages = "111", record = "2026-12-23 этап 19", note = "переделка" },
+  { book = "Brayant_Kompyuternye-sistemy-arhitektura-i-programmirovanie.684264", pages = "*", record = "2026-12-23 этап 19" },
+]
+
+[[defect]]
+id = "F4"
+name = "не таблица стала таблицей"
+description = "Схема из квадратов со стрелками, листинг, дерево — таблицей; пустые ряды."
+weight = "minor"
+caught = [{ by = "reviewer" }]
+seen = [
+  { book = "ru-novokreshenov", pages = "*", record = "2026-12-24 проверка на holdout5", note = "487 схем" },
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "дерево рис. 4.5" },
+]
+
+[[defect]]
+id = "F5"
+name = "формула рассыпалась"
+description = "Формула в строке или выключная — обрывки текста с потерянной структурой («∂ℓ ∂σ2»)."
+weight = "major"
+caught = []
+seen = [
+  { book = "arxiv-1502.03167-batchnorm", pages = "3-4", record = "2026-12-24 проверка на holdout5" },
+]
+
+[[defect]]
+id = "F6"
+name = "иллюстрация скана не вырезана"
+description = "На скане рисунок не стал картинкой книги (этап 9: не сделано)."
+weight = "minor"
+caught = []
+seen = [
+  { book = "ia-kiselev-1882-scan", pages = "*", record = "2026-12-21 этап 9" },
+]
+
+[[defect]]
+id = "D1"
+name = "скан не распознан своим OCR"
+description = "Взят чужой текстовый слой скана (невидимый OCR IA): текст с ошибками, строки и слова — абзацы."
+weight = "blocker"
+caught = []
+seen = [
+  { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5" },
+]
+
+[[defect]]
+id = "D2"
+name = "ошибки своего OCR"
+description = "Неверно распознанные слова, рубрики полей вперемешку с текстом скана."
+weight = "major"
+caught = [{ by = "self", check = "распознавание", note = "сверка двух распознаваний" }]
+seen = [
+  { book = "ia-kiselev-1882-scan", pages = "321", record = "2026-12-24 исправления по проверке на holdout4", note = "рубрики полей внутри слова" },
+]
+
+[[defect]]
+id = "M1"
+name = "неверные название, авторы"
+description = "Метаданные FB2 не совпадают с титулом."
+weight = "minor"
+caught = [{ by = "self", check = "профиль", note = "сверка с текстом первых страниц" }]
+seen = []

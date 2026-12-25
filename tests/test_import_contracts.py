@@ -1,16 +1,15 @@
-"""Контракты import-linter (решение 0061) покрывают весь пакет: каждый модуль верхнего уровня
-`pdf2fb2` стоит в слое, и каждый, кроме самой лаборатории, — среди тех, кому запрещён `lab`.
+"""Контракты import-linter (решения 0061, 0062) покрывают весь пакет `pdf2fb2`: каждый модуль
+верхнего уровня стоит в слое, а весь пакет целиком не импортирует лабораторию `pdf2fb2_lab`.
 Сам контракт проверяет `lint-imports` (хук pre-commit, значит и `./check`); этот тест ловит
 другое — новый модуль, который забыли вписать в `[tool.importlinter]`: модуль вне списка
-линтер не проверяет вовсе. Страж `test_lab_imports.py` (решение 0060) заменён контрактом
-`no-lab`: тот тоже видит импорты внутри функций."""
+слоёв линтер не проверяет вовсе. Лаборатория — отдельный пакет workspace (этап 24i), вне слоёв:
+она над всем `pdf2fb2`."""
 
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PKG = ROOT / "src" / "pdf2fb2"
-OUTSIDE_LAYERS = {"pdf2fb2.lab"}  # лаборатория — вне слоёв, до отдельного пакета (24i)
+PKG = ROOT / "packages" / "pdf2fb2" / "src" / "pdf2fb2"
 
 
 def _top_modules() -> set[str]:
@@ -19,17 +18,27 @@ def _top_modules() -> set[str]:
     return {f"pdf2fb2.{n}" for n in names}
 
 
+def _conf() -> dict:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
+        "importlinter"
+    ]
+
+
 def _contracts() -> dict[str, dict]:
-    conf = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    return {c["id"]: c for c in conf["tool"]["importlinter"]["contracts"]}
+    return {c["id"]: c for c in _conf()["contracts"]}
+
+
+def test_both_packages_are_linted():
+    assert _conf()["root_packages"] == ["pdf2fb2", "pdf2fb2_lab"]
 
 
 def test_every_module_is_in_a_layer():
     layers = {m.strip() for row in _contracts()["layers"]["layers"] for m in row.split("|")}
-    assert layers == _top_modules() - OUTSIDE_LAYERS
+    assert layers == _top_modules()
 
 
-def test_everything_but_lab_is_forbidden_lab():
+def test_pdf2fb2_never_imports_lab():
     no_lab = _contracts()["no-lab"]
-    assert no_lab["forbidden_modules"] == ["pdf2fb2.lab"]
-    assert set(no_lab["source_modules"]) == _top_modules() - {"pdf2fb2.lab"}
+    assert no_lab["source_modules"] == ["pdf2fb2"]
+    assert no_lab["forbidden_modules"] == ["pdf2fb2_lab"]
+    assert "ignored_imports" not in no_lab

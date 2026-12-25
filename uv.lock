@@ -2,6 +2,21 @@ version = 1
 revision = 5
 requires-python = ">=3.13"
 
+[manifest]
+members = [
+    "pdf2fb2",
+    "pdf2fb2-lab",
+]
+
+[manifest.dependency-groups]
+dev = [
+    { name = "import-linter", specifier = ">=2.18" },
+    { name = "pre-commit", specifier = ">=4.7.0" },
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pytest-xdist", specifier = ">=3.9.0" },
+    { name = "ruff", specifier = ">=0.17.8" },
+]
+
 [[package]]
 name = "cfgv"
 version = "3.5.0"
@@ -509,45 +524,35 @@ wheels = [
 [[package]]
 name = "pdf2fb2"
 version = "0.1.0"
-source = { editable = "." }
+source = { editable = "packages/pdf2fb2" }
 dependencies = [
     { name = "lxml" },
     { name = "pymupdf" },
 ]
 
-[package.optional-dependencies]
-lab = [
+[package.metadata]
+requires-dist = [
+    { name = "lxml", specifier = ">=6.2.1" },
+    { name = "pymupdf", specifier = ">=2.3" },
+]
+
+[[package]]
+name = "pdf2fb2-lab"
+version = "0.1.0"
+source = { editable = "packages/pdf2fb2-lab" }
+dependencies = [
     { name = "fonttools" },
+    { name = "pdf2fb2" },
     { name = "pillow" },
     { name = "playwright" },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "import-linter" },
-    { name = "pre-commit" },
-    { name = "pytest" },
-    { name = "pytest-xdist" },
-    { name = "ruff" },
-]
-
 [package.metadata]
 requires-dist = [
-    { name = "fonttools", marker = "extra == 'lab'", specifier = ">=4.69.1" },
-    { name = "lxml", specifier = ">=6.2.1" },
-    { name = "pillow", marker = "extra == 'lab'", specifier = ">=13.0.0" },
-    { name = "playwright", marker = "extra == 'lab'", specifier = "==1.66.0" },
-    { name = "pymupdf", specifier = ">=2.3" },
-]
-provides-extras = ["lab"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "import-linter", specifier = ">=2.18" },
-    { name = "pre-commit", specifier = ">=4.7.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
-    { name = "pytest-xdist", specifier = ">=3.9.0" },
-    { name = "ruff", specifier = ">=0.17.8" },
+    { name = "fonttools", specifier = ">=4.69.1" },
+    { name = "pdf2fb2", editable = "packages/pdf2fb2" },
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "playwright", specifier = "==1.66.0" },
 ]
 
 [[package]]

@@ -1,0 +1,22 @@
+[project]
+name = "pdf2fb2-lab"
+version = "0.1.0"
+description = "Лаборатория оценки pdf2fb2: bench, мутации, синтетика, эталоны, судья, вычитка, holdout"
+authors = [{ name = "Aleskei Budkin" }]
+requires-python = ">=3.13"
+dependencies = [
+    "pdf2fb2",
+    "fonttools>=4.69.1",
+    "pillow>=13.0.0",
+    "playwright==1.66.0",
+]
+
+[project.scripts]
+pdf2fb2-lab = "pdf2fb2_lab.cli:main"
+
+[tool.uv.sources]
+pdf2fb2 = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"

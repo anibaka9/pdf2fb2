@@ -1,28 +1,8 @@
-[project]
-name = "pdf2fb2"
-version = "0.1.0"
-description = "PDF → FB2 без потерь: код извлекает и проверяет, LLM только правит"
-readme = "README.md"
-authors = [{ name = "Aleskei Budkin" }]
-requires-python = ">=3.13"
-dependencies = [
-    "lxml>=6.2.1",
-    "pymupdf>=2.3",
-]
-
-[project.scripts]
-pdf2fb2 = "pdf2fb2.cli:main"
-
-[project.optional-dependencies]
-lab = [
-    "fonttools>=4.69.1",
-    "pillow>=13.0.0",
-    "playwright==1.66.0",
-]
-
-[build-system]
-requires = ["uv_build>=0.14.0,<0.15.0"]
-build-backend = "uv_build"
+# Корень uv workspace (этап 24i, решение 0062): сам не пакет. Пакеты — packages/*:
+# pdf2fb2 (конвейер, сервис, CLI) и pdf2fb2-lab (лаборатория оценки; в образ не ставится).
+# Здесь — общее для обоих: dev-зависимости, ruff, pytest, import-linter.
+[tool.uv.workspace]
+members = ["packages/*"]
 
 [dependency-groups]
 dev = [
@@ -35,14 +15,17 @@ dev = [
 
 [tool.ruff]
 line-length = 100
+# свой код (first-party для сортировки импортов) — оба пакета workspace
+src = [".", "packages/pdf2fb2/src", "packages/pdf2fb2-lab/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# тесты разложены по подпакетам, как код; `build` по умолчанию в norecursedirs pytest (папка
-# сборки) — здесь это tests/build, тесты сборки книги
+# тесты — по пакетам (tests/pdf2fb2, tests/pdf2fb2_lab), внутри — по подпакетам, как код;
+# общие помощники — tests/conftest.py (решение 0062). `build` по умолчанию в norecursedirs
+# pytest (папка сборки) — здесь это tests/pdf2fb2/build, тесты сборки книги
 norecursedirs = [".*", "__pycache__", "*.egg", "dist", "venv", "node_modules"]
 # быстрый прогон по умолчанию — без `slow` и `layout`; все тесты — `pytest -m ""`
 # (`./check --full`). Подмена модели разметки для остальных — tests/conftest.py.
@@ -50,7 +33,7 @@ addopts = ["-m", "not slow and not layout", "--strict-markers"]
 markers = [
     "layout: настоящая модель разметки PyMuPDF (области страницы важны для проверки)",
     "tesseract: нужна программа tesseract (без неё тест пропускается)",
-    "browser: нужны playwright и chromium (extra lab)",
+    "browser: нужны playwright и chromium (зависимости пакета pdf2fb2-lab)",
     "slow: полный convert, bench, mutate, holdout — сквозные прогоны",
 ]
 
@@ -58,9 +41,11 @@ markers = [
 # Слои кода и запрет лаборатории (этап 24h, решение 0061). Проверка — `uv run lint-imports`
 # (хук pre-commit, значит и ./check). Слои сверху вниз: верхний может импортировать нижние,
 # нижний верхние — нет; `|` в строке — независимые соседи (друг друга не импортируют).
-# Модули вне списка (`lab`, корневой `pdf2fb2/__init__.py`) слоями не проверяются.
+# Корневой `pdf2fb2/__init__.py` слоями не проверяется. Лаборатория — отдельный пакет
+# `pdf2fb2_lab` (этап 24i): она над всеми слоями и может брать из `pdf2fb2` что угодно,
+# а `pdf2fb2` её не импортирует никогда (контракт no-lab).
 [tool.importlinter]
-root_package = "pdf2fb2"
+root_packages = ["pdf2fb2", "pdf2fb2_lab"]
 
 [[tool.importlinter.contracts]]
 id = "layers"
@@ -93,22 +78,7 @@ ignored_imports = [
 
 [[tool.importlinter.contracts]]
 id = "no-lab"
-name = "Конвейер и сервис не импортируют лабораторию"
+name = "Пакет pdf2fb2 не импортирует лабораторию"
 type = "forbidden"
-source_modules = [
-    "pdf2fb2.cli",
-    "pdf2fb2.service",
-    "pdf2fb2.client",
-    "pdf2fb2.pipeline",
-    "pdf2fb2.stages",
-    "pdf2fb2.build",
-    "pdf2fb2.extract",
-    "pdf2fb2.output",
-    "pdf2fb2.checks",
-    "pdf2fb2.llm",
-    "pdf2fb2.model",
-    "pdf2fb2.text",
-]
-forbidden_modules = ["pdf2fb2.lab"]
-# команды лаборатории пока живут в общем CLI — до отдельного пакета (этап 24i)
-ignored_imports = ["pdf2fb2.cli -> pdf2fb2.lab.**"]
+source_modules = ["pdf2fb2"]
+forbidden_modules = ["pdf2fb2_lab"]

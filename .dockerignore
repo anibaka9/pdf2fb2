@@ -8,3 +8,6 @@ docs
 *.pdf
 *.fb2
 __pycache__
+# лаборатория в образ не ставится: в контексте сборки — только её pyproject (решение 0062)
+packages/pdf2fb2-lab/*
+!packages/pdf2fb2-lab/pyproject.toml

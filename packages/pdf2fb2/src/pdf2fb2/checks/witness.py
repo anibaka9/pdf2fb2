@@ -63,7 +63,7 @@ def norm_words(text: str) -> list[str]:
     """Слова для мягкой сверки: регистр, ё, дореформенные буквы, похожие латинские и
     кириллические буквы, ъ на конце слова; переносы склеены."""
     t = unicodedata.normalize("NFKC", text).replace("\u00ad", "")
-    t = re.sub(r"(\w)[-\u2010\u2011]\s*\n\s*(\w)", r"\1\2", t)
+    t = re.sub(r"(\w)[-\u2010\u2011\u00ac]\s*\n\s*(\w)", r"\1\2", t)
     t = t.lower().translate(_OLD).translate(_LOOK)
     t = re.sub(r"ъ\b", "", t)
     # только слова из букв: числа и куски формул tesseract читает плохо (таблицы чисел)

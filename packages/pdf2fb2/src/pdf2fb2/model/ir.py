@@ -60,7 +60,7 @@ class Span:
     @property
     def mono(self) -> bool:
         return bool(self.flags & F_MONO) or bool(
-            re.search(r"mono|courier|tt\d|consol", self.font, re.I)
+            re.search(r"mono|courier|tt\d+(?![a-z])|consol", self.font, re.I)
         )
 
     @property

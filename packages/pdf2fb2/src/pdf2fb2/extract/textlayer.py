@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pymupdf
 
-from pdf2fb2.extract import glyphs
+from pdf2fb2.extract import accents, glyphs
 from pdf2fb2.model.ir import (
     BLANK,
     BODY,
@@ -57,6 +57,7 @@ def extract(
     meta = {k: _fix_meta(v) if isinstance(v, str) else v for k, v in (doc.metadata or {}).items()}
     out = Doc(str(pdf), pages, lines, toc, meta)
     glyphs.repair(out, doc)  # U+FFFD и символы частного использования — по именам глифов
+    accents.repair(out, doc)  # «G¨ulc¸ehre» → «Gülçehre» — по положению знака над буквой
     analyze(out)
     return out
 

@@ -396,3 +396,79 @@ def test_endnotes_grouped_by_chapter(tmp_path):
     ids1 = [r.note_id for p in ch1.content if isinstance(p, Para) for r in refs(p)]
     ids2 = [r.note_id for p in ch2.content if isinstance(p, Para) for r in refs(p)]
     assert len(ids1) == 2 and len(ids2) == 1 and ids2[0] not in ids1, (ids1, ids2)
+
+
+def test_not_sign_hyphen():
+    """«¬» FineReader на переносе (P4): слово склеивается, логическое «¬P» остаётся."""
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from pdf2fb2.build.rules import _dehyphenate, _sanitize_inlines
+    from pdf2fb2.model.book import Text
+
+    ctx = SimpleNamespace(stats=Counter())
+    assert _dehyphenate("многородя¬", "щее чрево", ctx) == ("", "многородя")
+    assert ctx.stats["hyphen_not_sign"] == 1
+    assert _dehyphenate("P ∨ ¬", "P", ctx) == (" ", "P ∨ ¬")
+    xs = _sanitize_inlines([Text("сто¬ и ¬P, P(¬E), конец¬")])
+    assert xs[0].text == "сто и ¬P, P(¬E), конец"
+
+
+def test_mono_font_names():
+    """Курсив Literaturnaya «LITITT2A» — не моноширинный: «TT2A» — кодировка T2A (T7)."""
+    from pdf2fb2.model.ir import Span
+
+    def mono(font: str) -> bool:
+        return Span("x", font, 10, 0, 0, 1, 1).mono
+
+    assert not mono("LITITT2A")
+    assert all(mono(f) for f in ("CMTT10", "lhtt8", "SFTT1200", "CMITT10", "PTMono-Regular"))
+
+
+def test_inline_mono_is_code():
+    """Моноширинное слово в обычной строке — <code> без пробелов вокруг (T7)."""
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from pdf2fb2.build.rules import _line_inlines
+    from pdf2fb2.model.ir import Line, Span
+
+    ln = Line(
+        "p0000l000",
+        0,
+        0,
+        (0, 0, 300, 10),
+        [
+            Span("Программа в файле", "Times-Roman", 10, 0, 0, 100, 10),
+            Span(" hello.c ", "PTMono-Regular", 10, 0, 100, 150, 10),
+            Span("в каталоге.", "Times-Roman", 10, 0, 150, 220, 10),
+        ],
+    )
+    out = _line_inlines(ln, 0, {}, SimpleNamespace(stats=Counter()))
+    assert [type(x).__name__ for x in out] == ["Text", "Styled", "Text"]
+    assert out[1].style == "code" and inline_text([out[1]]) == "hello.c"
+    assert inline_text(out) == "Программа в файле hello.c в каталоге."
+
+
+def test_inline_mono_words_joined():
+    """Моноширинные слова отдельными span («The copyright warriors») — один <code>."""
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from pdf2fb2.build.rules import _line_inlines
+    from pdf2fb2.model.ir import Line, Span
+
+    words = [
+        Span(w, "Monospace821BT-Roman", 10, 0, 40 * k, 40 * k + 30, 10)
+        for k, w in enumerate(["The ", "copyright ", "warriors "])
+    ]
+    ln = Line(
+        "p0000l000",
+        0,
+        0,
+        (0, 0, 300, 10),
+        words + [Span("are right.", "Times", 10, 0, 130, 200, 10)],
+    )
+    out = _line_inlines(ln, 0, {}, SimpleNamespace(stats=Counter()))
+    assert out[0].style == "code" and inline_text([out[0]]) == "The copyright warriors"
+    assert inline_text(out) == "The copyright warriors are right."

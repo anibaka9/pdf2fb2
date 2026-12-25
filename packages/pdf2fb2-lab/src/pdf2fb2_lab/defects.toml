@@ -352,8 +352,9 @@ weight = "major"
 caught = []
 measured = { recall = 0.25, own = 0.25, masked = 3, runs = 12, by = "N2 3/12", date = "2026-12-24", rev = "07d9150+" }
 seen = [
-  { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "NOTES по главам" },
-  { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«¹⁾», Notes по главам" },
+  { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", fixed = true, note = "NOTES по главам; 23g: 222 из 222 связаны" },
+  { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", fixed = true, note = "«¹⁾», Notes по главам; 23g: 26 связаны, сквозная нумерация" },
+  { book = "gut-19153-antient-mythology-1", pages = "120-185", record = "2026-12-25 23g", fixed = true, note = "«[N]» в разделе «Notes to Volume I.», ссылки «[73]» обычным кеглем: было 0 из 951, стало 951 в книге, 646 на месте по эталону (остальное — греческий без слоя)" },
   { book = "syn-ru-oldstyle-2", pages = "*", record = "2026-12-24 синтетика", note = "метки концевых примечаний — старинные цифры: 7 из 7 не связаны, «сноски» ✅; 23f: цифры читаются, сноски F1 80%, «сноски» ❌ — сноска без ссылки и пустая" },
 ]
 

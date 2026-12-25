@@ -1033,8 +1033,21 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
                 break
             j += 1
         if not notes:
-            out.append(it)
-            i += 1
+            grouped = _grouped_endnotes(items, i + 1, ctx)
+            if grouped is None:
+                out.append(it)
+                i += 1
+                continue
+            groups, kept, j = grouped
+            n_block += 1
+            gids = []
+            for g, notes_ in enumerate(groups):
+                gids.append(_make_notes(notes_, f"e{n_block}g{g + 1}", ctx))
+            ctx.stats["endnote_refs"] += _link_grouped(out[scope_start:], gids)
+            out.append(it)  # заголовок «NOTES» и вступление остаются разделом
+            out += kept
+            scope_start = len(out)
+            i = j
             continue
         n_block += 1
         ids: dict[str, str] = {}
@@ -1058,6 +1071,135 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
         scope_start = len(out)
         i = j
     return out
+
+
+def _make_notes(notes: list[tuple[str, list[Item]]], prefix: str, ctx: Ctx) -> dict[str, str]:
+    ids: dict[str, str] = {}
+    for label, paras in notes:
+        nid = f"{prefix}_{_safe(label)}"
+        if label in ids:
+            nid += f"_{len(ctx.notes)}"
+        ids.setdefault(label, nid)
+        _strip_label(paras[0].inlines, label)
+        content = [Para(_sanitize_inlines(p.inlines), p.sources) for p in paras]
+        ctx.notes.append(Note(nid, label, content))
+        ctx.stats["endnotes"] += 1
+    return ids
+
+
+def _grouped_endnotes(
+    items: list[Item], j: int, ctx: Ctx
+) -> tuple[list[list[tuple[str, list[Item]]]], list[Item], int] | None:
+    """Раздел NOTES в конце книги, примечания сгруппированы по главам (Lessig, 23g):
+    короткая строка-рубрика («PREFACE», «CHAPTER ONE: CREATORS»), за ней «1. …», «2. …» —
+    в каждой группе нумерация с 1. Перед первой группой — до трёх абзацев вступления.
+    Короткий абзац без метки, за которым нумерация продолжается (колонтитул, попавший в
+    поток), остаётся в разделе, а не в примечании. Нужно не меньше двух групп."""
+    kept: list[Item] = []
+
+    def label_of(it: Item) -> str | None:
+        if it.kind != "para" or it.subtitle:
+            return None
+        lab = _lead_label(it.inlines)
+        return lab if lab and lab.isdigit() else None
+
+    def short(it: Item) -> bool:
+        return it.kind == "para" and not it.subtitle and len(_plain(it.inlines).strip()) < 70
+
+    n = len(items)
+    k = j
+    while k < n and k - j < 3 and items[k].kind == "para" and label_of(items[k]) is None:
+        if k + 1 < n and short(items[k]) and label_of(items[k + 1]) == "1":
+            break
+        kept.append(items[k])
+        k += 1
+    groups: list[list[tuple[str, list[Item]]]] = []
+    expect = 1
+    note_size: float | None = None
+    seen = Counter(_plain(it.inlines).strip() for it in items[j:] if short(it))
+    while k < n and items[k].kind == "para" and not items[k].subtitle:
+        it = items[k]
+        lab = label_of(it)
+        nxt = label_of(items[k + 1]) if k + 1 < n else None
+        size = ctx.line_size(it.sources[0]) if it.sources else None
+        if lab is None and short(it) and seen[_plain(it.inlines).strip()] >= 3:
+            kept.append(it)  # колонтитул в потоке
+        elif lab is None and short(it) and nxt == "1":
+            groups.append([])  # рубрика группы — в книге её место займёт ссылка
+            for sid in it.sources:
+                ctx.dropped[sid] = "заголовок блока примечаний"
+            expect = 1
+        elif lab is not None and groups and int(lab) == expect:
+            groups[-1].append((lab, [it]))
+            expect += 1
+            note_size = size
+        elif (
+            lab is None
+            and groups
+            and groups[-1]
+            and short(it)
+            and (
+                nxt == str(expect)
+                or (
+                    nxt is None
+                    and k + 2 < n
+                    and short(items[k + 1])
+                    and label_of(items[k + 2]) == "1"
+                )
+            )
+        ):
+            kept.append(it)
+        elif (
+            lab is None
+            and groups
+            and groups[-1]
+            and size is not None
+            and note_size is not None
+            and abs(size - note_size) < 0.3
+        ):
+            groups[-1][-1][1].append(it)
+        else:
+            break
+        k += 1
+    groups = [g for g in groups if g]
+    if len(groups) < 2:
+        return None
+    return groups, kept, k
+
+
+def _link_grouped(items: list[Item], groups: list[dict[str, str]]) -> int:
+    """Ссылки на сгруппированные примечания: надстрочные цифры в тексте по порядку —
+    «1», «2», … первой группы, потом снова «1» — следующей. Цифра не по порядку
+    (степень, номер) не трогается; «1» раньше конца группы — переход к следующей."""
+    gi, expect, n = 0, 1, 0
+
+    def walk(xs: list[Inline]) -> list[Inline]:
+        nonlocal gi, expect, n
+        res: list[Inline] = []
+        for x in xs:
+            if isinstance(x, Styled) and x.style == "sup" and gi < len(groups):
+                t = _label_key(_plain(x.children))
+                if t == "1" and expect > 1 and gi + 1 < len(groups):
+                    gi, expect = gi + 1, 1
+                if t == str(expect) and t in groups[gi]:
+                    res.append(NoteRef(groups[gi][t], t))
+                    n += 1
+                    expect += 1
+                    if str(expect) not in groups[gi]:
+                        gi, expect = gi + 1, 1
+                    continue
+            if isinstance(x, Styled):
+                x.children = walk(x.children)
+            res.append(x)
+        return res
+
+    for it in items:
+        if it.kind == "para":
+            it.inlines = walk(it.inlines)
+        elif it.kind == "heading":
+            for p in it.title:
+                p.inlines = walk(p.inlines)
+    return n
 
 
 def _link_refs(items: list[Item], ids: dict[str, str], ctx: Ctx, bracket: bool = False) -> int:

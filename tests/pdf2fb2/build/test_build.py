@@ -321,7 +321,8 @@ def test_bracket_endnotes_gutenberg(tmp_path):
     pg = doc.new_page(width=420, height=600)
     pg.insert_text((40, 60), "Notes to Volume I.", fontsize=16, fontname="tibo")
     y = 100
-    for t in ["[1] Henry VI. founder of Eton.", "[2] Dr. Priestley, on", "Necessity.", "[3] Eusebii"]:
+    lines = ["[1] Henry VI. founder of Eton.", "[2] Dr. Priestley, on", "Necessity.", "[3] Eusebii"]
+    for t in lines:
         pg.insert_text((40, y), t, fontsize=10, fontname="tiro")
         y += 14
     pg.insert_text((40, y), "Chron. p. 10.", fontsize=10, fontname="tiro")
@@ -363,3 +364,33 @@ def test_endnotes_after_each_chapter_numbered_through(tmp_path):
     for sec in built.book.sections:
         (p,) = [b for b in sec.content if isinstance(b, Para)]
         assert len(refs(p)) == 1, p.inlines
+
+
+def test_endnotes_grouped_by_chapter(tmp_path):
+    """Lessig (23g): раздел NOTES в конце, примечания по главам — рубрика и «1. …» заново в
+    каждой группе; надстрочные «1», «2», потом снова «1» в тексте — к своей группе."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    for ch, n in [("One", 2), ("Two", 1)]:
+        pg = doc.new_page(width=420, height=600)
+        pg.insert_text((40, 60), f"Chapter {ch}", fontsize=16, fontname="tibo")
+        y = 100
+        for k in range(1, n + 1):
+            y = line(pg, y, [("A claim that needs a source.", 10, 0), (str(k), 6, 4)], x=52)
+            y = line(pg, y, [("And the paragraph ends here.", 10, 0)], justify=False)
+    pg = doc.new_page(width=420, height=600)
+    pg.insert_text((40, 60), "NOTES", fontsize=16, fontname="tibo")
+    y = line(pg, 100, [("Links in these notes may be unstable.", 10, 0)], justify=False)
+    for t in ["CHAPTER ONE", "1. First source.", "2. Second source.", "CHAPTER TWO", "1. Third."]:
+        y = line(pg, y + 4, [(t, 10, 0)], justify=False)
+    doc.set_toc([[1, "Chapter One", 1], [1, "Chapter Two", 2], [1, "NOTES", 3]])
+    pdf = tmp_path / "l.pdf"
+    doc.save(pdf)
+    built = build(extract(pdf), pdf)
+    got = sorted((n.id, inline_text(n.content[0].inlines).strip()) for n in built.book.notes)
+    assert [t for _, t in got] == ["First source.", "Second source.", "Third."], got
+    ch1, ch2 = built.book.sections[:2]
+    ids1 = [r.note_id for p in ch1.content if isinstance(p, Para) for r in refs(p)]
+    ids2 = [r.note_id for p in ch2.content if isinstance(p, Para) for r in refs(p)]
+    assert len(ids1) == 2 and len(ids2) == 1 and ids2[0] not in ids1, (ids1, ids2)

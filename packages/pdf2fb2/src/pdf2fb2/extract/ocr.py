@@ -11,6 +11,11 @@
 получает текст VLM, а доля сопоставленных строк — проверка обоих. Строка, которую увидел только
 tesseract, остаётся с его текстом (VLM пропустил); строка только VLM встаёт между соседями
 (tesseract пропустил). Дальше страница идёт по обычному конвейеру, как с текстовым слоем.
+
+Какие страницы распознавать: скан без слоя (в слое меньше 30 букв — знаки препинания и
+цифры не в счёт: бывает слой, где кириллица потеряна в однобайтовой кодировке и остались
+одни «,.-1»), испорченный слой (меньше 60% букв — латиница или кириллица) и скан с чужим
+плохим слоем (`foreign_layer`: tesseract выборки страниц не совпадает со слоем).
 """
 
 from __future__ import annotations
@@ -39,6 +44,8 @@ WEAK = 0.5
 PROMPT = """Перепиши текст страницы дословно, строка в строку: каждая напечатанная строка —
 отдельной строкой ответа, в том же порядке, с переносами слов как в оригинале (дефис в конце
 строки).
+Если текст в две колонки — сначала вся левая колонка сверху вниз, потом вся правая; строки
+двух колонок не соединяй.
 Ничего не пропускай, не исправляй и не добавляй. Сохраняй орфографию оригинала, в том числе
 дореформенную (ѣ, і, ъ, ѳ). Колонтитул и номер страницы тоже перепиши. Без Markdown и пояснений."""
 
@@ -64,9 +71,19 @@ class OcrResult:
 
 # --- какие страницы -----------------------------------------------------------------
 
+SCAN_LETTERS = 30  # букв слоя на странице-картинке меньше — скан без слоя
+# чужой слой скана: столько страниц выборки распознаёт tesseract; медиана совпадения слов
+# (в обе стороны, меньшая доля) ниже LAYER_BAD — слой плохой, все страницы скана со слоем
+# распознаются заново. Рабочий набор (2026-12-25): хороший слой 0.79–0.89 (Google со
+# склеенными словами, Викитека), чужой — 0.04–0.65 (IA по дореформенному тексту, синтетика)
+LAYER_SAMPLE = 6
+LAYER_BAD = 0.7
+LAYER_MIN_WORDS = 25  # меньше слов и в слое, и на картинке — страница не оценивается
+
 
 def pages_to_ocr(doc: Doc) -> list[int]:
-    """Сканы и страницы с испорченным слоем (меньше 60% букв — латиница/кириллица)."""
+    """Сканы (картинка на полстраницы и в слое меньше SCAN_LETTERS букв) и страницы с
+    испорченным слоем (меньше 60% букв — латиница/кириллица)."""
     good: dict[int, int] = {}
     alpha: dict[int, int] = {}
     for ln in doc.lines:
@@ -79,9 +96,53 @@ def pages_to_ocr(doc: Doc) -> list[int]:
     out = []
     for p in doc.pages:
         n = alpha.get(p.index, 0)
-        if p.scanned or (n >= 50 and good.get(p.index, 0) / n < 0.6):
+        scan = p.scanned or (not p.ocr and p.image_cover > 0.5 and n < SCAN_LETTERS)
+        if scan or (n >= 50 and good.get(p.index, 0) / n < 0.6):
             out.append(p.index)
     return out
+
+
+def layer_scan_pages(doc: Doc) -> list[int]:
+    """Страницы-картинки со слоем, которые сами по себе не идут в OCR: кандидаты на чужой
+    слой."""
+    own = set(pages_to_ocr(doc))
+    return [p.index for p in doc.pages if p.image_cover > 0.5 and not p.ocr and p.index not in own]
+
+
+@dataclass
+class LayerCheck:
+    pages: list[int] = field(default_factory=list)  # распознать заново (слой плохой)
+    sampled: int = 0  # страниц выборки оценено
+    agreement: float | None = None  # медиана совпадения слоя с tesseract
+
+
+def foreign_layer(doc: Doc, pdf_path: Path, cache: Path | None = None) -> LayerCheck:
+    """Чужой OCR-слой скана: tesseract выборки страниц-картинок против их слоя. Если
+    совпадение слов (медиана, меньшая из двух долей) ниже LAYER_BAD — все такие страницы
+    распознаются заново. tesseract тот же, что у свидетеля «сверка с картинкой», и кэш
+    общий (`cache` — папка свидетеля): страницы выборки не распознаются дважды."""
+    from pdf2fb2.checks.witness import norm_words, share, tess_pages
+
+    cand = layer_scan_pages(doc)
+    lines = doc.page_lines()
+    texts = {p: "\n".join(ln.text for ln in lines.get(p, [])) for p in cand}
+    rich = [p for p in cand if len(texts[p].strip()) >= 200]
+    if not rich:
+        return LayerCheck()
+    k = min(LAYER_SAMPLE, len(rich))
+    pick = sorted({rich[(2 * i + 1) * len(rich) // (2 * k)] for i in range(k)})
+    tess = tess_pages(pdf_path, pick, cache)
+    scores = []
+    for p in pick:
+        lay = norm_words(texts[p])
+        img = norm_words("\n".join(t[1] for t in tess[p]))
+        if len(lay) < LAYER_MIN_WORDS and len(img) < LAYER_MIN_WORDS:
+            continue
+        scores.append(min(share(img, lay), share(lay, img)))
+    if not scores:
+        return LayerCheck()
+    med = round(statistics.median(scores), 3)
+    return LayerCheck(cand if med < LAYER_BAD else [], len(scores), med)
 
 
 # --- tesseract ------------------------------------------------------------------------

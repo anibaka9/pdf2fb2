@@ -202,7 +202,7 @@ def _missing(have: list[str], pool: list[str]) -> list[str]:
     return out
 
 
-def _share(have: list[str], pool: Iterable[str]) -> float:
+def share(have: list[str], pool: Iterable[str]) -> float:
     c = Counter(pool)
     n = 0
     for w in have:
@@ -230,7 +230,7 @@ def check_image(doc: Doc, book: Book, pdf: Path | None, cache: Path | None = Non
         img, near, mine = words[pno] = compare_page(doc, ps, pno, tess[pno])
         if len(img) < MIN_WORDS and len(mine) < MIN_WORDS:
             continue
-        rows.append((pno, why, len(img), _share(img, near), _share(mine, img)))
+        rows.append((pno, why, len(img), share(img, near), share(mine, img)))
     bad = [r for r in rows if min(r[3], r[4]) < PAGE_LOW]
     rec = statistics.median(r[3] for r in rows) if rows else 1.0
     prec = statistics.median(r[4] for r in rows) if rows else 1.0

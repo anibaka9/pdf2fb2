@@ -11,7 +11,8 @@
 неё — невидимый текстовый слой. Слой либо из слов чистой страницы с внесёнными ошибками
 распознавания (`corrupt`: замены букв, как у слоя IA по дореформенному тексту, склейки
 слов, «¬» на переносе, пропавшие строки), либо распознанный tesseract с чужим языком
-(`tesseract:eng` — настоящие ошибки другого движка).
+(`tesseract:eng` — настоящие ошибки другого движка), либо слоя нет вовсе (`none` — скан без
+слоя: текст даёт только наш OCR).
 """
 
 from __future__ import annotations
@@ -197,6 +198,8 @@ def scanify(
         img = _page_image(page, dpi, angle, rng)
         np_ = dst.new_page(width=page.rect.width, height=page.rect.height)
         np_.insert_image(np_.rect, stream=img)
+        if layer == "none":
+            continue
         if layer.startswith("tesseract"):
             _tesseract_layer(np_, img, layer.split(":", 1)[1] if ":" in layer else "eng", dpi)
             continue

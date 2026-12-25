@@ -87,3 +87,65 @@ def test_inner_hyphens_joined():
     lines[1].spans[0].text = "мір-системы бывают"
     _inner_hyphens(lines)
     assert lines[0].text == "Въ 1817 году я былъ посланъ, мір-системы и Толстой, А- Б"
+
+
+def _doc(pages: dict[int, str], cover: float = 0.9):
+    from pdf2fb2.model.ir import Doc, Line, Page, Span
+
+    pg, lines = [], []
+    for i, text in pages.items():
+        pg.append(Page(i, 400, 600, chars=len(text), image_cover=cover))
+        for k, row in enumerate(text.split("\n")):
+            span = Span(row, "Courier", 10, 0, 50, 350, 100 + 12 * k)
+            lines.append(
+                Line(f"p{i:04d}l{k:03d}", i, 0, (50, 88 + 12 * k, 350, 100 + 12 * k), [span])
+            )
+    return Doc("x.pdf", pg, lines, [], {})
+
+
+def test_scan_with_punctuation_only_layer_is_ocred():
+    # слой, где кириллица потеряна в однобайтовой кодировке: 40 знаков, ни одной буквы
+    from pdf2fb2.extract.ocr import pages_to_ocr
+
+    doc = _doc({0: "— 47 —\n,\n«»,,11\n-1 .' 1\n«*, ,1. ' 9, -, ,1,\n1.\n2", 1: "Текст " * 20})
+    assert pages_to_ocr(doc) == [0]
+    # та же страница без картинки (обычная страница чисел) — не скан
+    assert pages_to_ocr(_doc({0: "— 47 — ,., 11 -1 .' 1 «*, ,1. ' 9, -, ,1,"}, cover=0.1)) == []
+
+
+PROSE = (
+    "Гетманъ войска запорожскаго договоръ постановленiе между гетманомъ "
+    "старшиною казаками вольности права обычаи привилегии "
+)
+
+
+def _tess_with(monkeypatch, text_of):
+    import pdf2fb2.checks.witness as w
+
+    monkeypatch.setattr(
+        w, "tess_pages", lambda pdf, pages, cache: {p: [((0, 0, 1, 1), text_of(p))] for p in pages}
+    )
+
+
+def test_foreign_layer_bad_replaced(monkeypatch):
+    from pdf2fb2.extract.ocr import foreign_layer
+
+    good = (PROSE * 3).strip()
+    bad = " ".join(w[::-1] for w in good.split())  # слой не совпадает с картинкой
+    doc = _doc({i: bad for i in range(8)})
+    _tess_with(monkeypatch, lambda p: good)
+    res = foreign_layer(doc, None)
+    assert res.pages == list(range(8)) and res.agreement == 0.0 and res.sampled == 6
+
+
+def test_foreign_layer_good_kept(monkeypatch):
+    from pdf2fb2.extract.ocr import foreign_layer
+
+    good = (PROSE * 3).strip()
+    doc = _doc({i: good for i in range(8)})
+    # tesseract ошибается в части слов, но слой с картинкой в целом совпадает
+    _tess_with(monkeypatch, lambda p: good.replace("войска", "воиска"))
+    res = foreign_layer(doc, None)
+    assert res.pages == [] and res.agreement >= 0.9
+    # страниц-картинок нет — и проверять нечего
+    assert foreign_layer(_doc({0: good}, cover=0.1), None).sampled == 0

@@ -7,6 +7,11 @@
   на уровне слов (пропуск, лишнее, замена) к длине большей из последовательностей.
   Отдельно — пропущено (слов эталона нет на своём месте в книге), лишнее (слов книги нет
   в эталоне) и порядок (слово в книге есть, но не на своём месте).
+- **Пропущено: в слое PDF или нет** (если дан PDF). Пропущенное слово эталона, которое
+  вместе с соседями (3-грамма) есть в текстовом слое PDF, потерял конвейер; которого в слое
+  нет — расхождение эталона с PDF (служебное HTML, примечания транскрибера, другое издание),
+  текст без слоя (картинка, шрифт без Unicode) или ошибка распознавания. У скана без слоя
+  всё пропущенное — «нет в слое».
 - **Границы абзацев** — F1: граница в эталоне там, где в книге, и наоборот. Считаются только
   границы, обе стороны которых выровнены и стоят рядом в другой последовательности.
   Лишние границы — оборванные абзацы (P1, P2), пропущенные — склеенные (P3).
@@ -392,7 +397,37 @@ def note_metrics(gnotes: list[dict], bnotes: list[dict], pairs) -> dict:
     }
 
 
-def evaluate(fb2: Path, gold: dict, examples: int = 0) -> dict:
+def layer_tokens(pdf: Path) -> list[str]:
+    """Слова текстового слоя PDF (как `toks`), все страницы подряд."""
+    import pymupdf
+
+    out: list[str] = []
+    with pymupdf.open(pdf) as d:
+        for pg in d:
+            out += toks(pg.get_text("text"))
+    return out
+
+
+def missing_in_layer(g: Side, pairs: list[tuple[int, int]], layer: list[str]) -> dict:
+    """Пропущенное делится на то, что есть в слое PDF (3-грамма слова с соседями), и
+    остальное."""
+    tri = {tuple(layer[k : k + 3]) for k in range(len(layer) - 2)}
+    gm = {i for i, _ in pairs}
+    n_req = sum(1 for o in g.opt if not o)
+    found = 0
+    for i in range(len(g.tokens)):
+        if g.opt[i] or i in gm:
+            continue
+        if any(s >= 0 and tuple(g.tokens[s : s + 3]) in tri for s in (i - 2, i - 1, i)):
+            found += 1
+    missing = n_req - sum(1 for i in gm if not g.opt[i])
+    return {
+        "missing_layer": round(found / (n_req or 1), 4),
+        "missing_nolayer": round((missing - found) / (n_req or 1), 4),
+    }
+
+
+def evaluate(fb2: Path, gold: dict, examples: int = 0, pdf: Path | None = None) -> dict:
     from pdf2fb2.checks import outline
 
     g, gnotes, heads = gold_side(gold)
@@ -415,6 +450,8 @@ def evaluate(fb2: Path, gold: dict, examples: int = 0) -> dict:
             head_extra=sc.extra[:10],
         )
     out.update(note_metrics(gnotes, bnotes, pairs))
+    if pdf is not None:
+        out.update(missing_in_layer(g, pairs, layer_tokens(pdf)))
     if examples:
         out["examples"] = _examples(g, b, pairs, tm, pm, examples)
     return out
@@ -451,10 +488,11 @@ def _examples(g: Side, b: Side, pairs, tm: dict, pm: dict, n: int) -> dict:
     return out
 
 
-def score(fb2: Path, ref: Path) -> dict:
-    """Оценщик для `bench.SCORERS`: FB2 и файл эталона (`gold/<имя>.json`)."""
+def score(fb2: Path, ref: Path, pdf: Path | None = None) -> dict:
+    """Оценщик для `bench.SCORERS`: FB2 и файл эталона (`gold/<имя>.json`); `pdf` —
+    исходник, чтобы разделить пропущенное на «в слое PDF» и «нет в слое»."""
     gold = json.loads(ref.read_text(encoding="utf-8"))
-    out = evaluate(fb2, gold, examples=5)
+    out = evaluate(fb2, gold, examples=5, pdf=pdf)
     out["reference"] = ref.name
     return out
 
@@ -464,6 +502,7 @@ def score(fb2: Path, ref: Path) -> dict:
 SUMMARY = (
     ("text_dist", "текст: расхождение", False),
     ("missing", "пропущено", False),
+    ("missing_layer", "пропущено: есть в слое PDF", False),
     ("extra", "лишнее", False),
     ("order", "не на месте", False),
     ("service", "служебное", False),

@@ -457,6 +457,7 @@ def summarize(raw: dict, catalog: dict | None = None) -> dict:
                     k: g.get(k)
                     for k in (
                         "missing",
+                        "missing_layer",
                         "extra",
                         "para_f1",
                         "para_broken",
@@ -604,8 +605,8 @@ _TRUSTED_FAMS = {FAMILY_OF[c] for c in TRUSTED}
 MARK = {"ok": "✅", "warn": "⚠️", "fail": "❌", "error": "💥"}
 
 
-def _pc(v: float | None) -> str:
-    return "—" if v is None else f"{v:.0%}"
+def _pc(v: float | None, digits: int = 0) -> str:
+    return "—" if v is None else f"{v:.{digits}%}"
 
 
 def _n(v) -> str:
@@ -675,9 +676,13 @@ def render(s: dict) -> str:
         "",
         "## Эталон по книгам (без имён: срез и цифры)",
         "",
-        "| источник | срез | итог | пропущено | лишнее | абзацы F1 | разорв./склеено |"
-        " заголовки | сноски F1 |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "Пропущено «в слое» — пропущенные слова эталона, которые с соседями есть в текстовом"
+        " слое PDF (потерял конвейер); остальное пропущенное — расхождение эталона с PDF,"
+        " текст без слоя или ошибка распознавания.",
+        "",
+        "| источник | срез | итог | пропущено | из них в слое | лишнее | абзацы F1 |"
+        " разорв./склеено | заголовки | сноски F1 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for b in s["books"]:
         g = b["gold"]
@@ -687,7 +692,7 @@ def render(s: dict) -> str:
         lines.append(
             f"| {b['source']} | {sl.get('producer_class', '?')}/{sl.get('columns', '?')}кол/"
             f"{sl.get('lang', '?')} | {MARK.get(b['status'], '?')} | {_pc(g['missing'])} |"
-            f" {_pc(g['extra'])} | {_pc(g['para_f1'])} |"
+            f" {_pc(g.get('missing_layer'), 1)} | {_pc(g['extra'])} | {_pc(g['para_f1'])} |"
             f" {_n(g['para_broken'])}/{_n(g['para_glued'])} | {_pc(g['head_recall'])} |"
             f" {_pc(g['notes_f1'])} |"
         )

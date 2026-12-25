@@ -14,11 +14,11 @@
 | папка | роль | читать? |
 |---|---|---|
 | `samples/` (`user/` — две книги человека, `auto/` — подобранные; `assertions/`, `blocks/`, `outlines/` — эталоны) | рабочий: на нём правим код, [`bench`](../guides/bench.md) | как угодно |
-| `reference/` | [справочный](../guides/reference-set.md): 20 PDF с эталоном по построению (Gutenberg, arXiv, Викитека) | как угодно |
-| `synthetic/` | [синтетика](../guides/synthetic.md): 16 PDF из известного текста | как угодно |
+| `reference/` | [справочный](../guides/reference-set.md): 21 PDF с эталоном по построению (Gutenberg, arXiv, Викитека) | как угодно |
+| `synthetic/` | [синтетика](../guides/synthetic.md): 17 PDF из известного текста | как угодно |
 | `holdout/`, `holdout2/`, `holdout3/` | бывшие невиденные | засвечены |
 | `holdout4/`, holdout5 | бывшие невиденные, PDF переложены в `samples/auto/` | засвечены |
-| `holdout6/` | [отложенный](../guides/holdout.md): 23 PDF (было 24; переведённые в рабочий набор — поле `moved` манифеста, [0063](../decisions/0063-unrotate-pages.md)) | **нет** — только сводка `pdf2fb2-lab holdout` |
+| `holdout6/` | [отложенный](../guides/holdout.md): 22 PDF (было 24; переведённые в рабочий набор — поле `moved` манифеста, [0063](../decisions/0063-unrotate-pages.md), [0066](../decisions/0066-foreign-scan-layer.md)) | **нет** — только сводка `pdf2fb2-lab holdout` |
 | `review/<задание>/` | задания вычитки (`review-1`, `bryant-1`): замечания, ответы, слой судьи | да |
 | `judge/` | прогоны и замеры судьи, разметка judge-2 | служебное |
 | `bench-runs/` | итоги `bench`, `mutate`, `holdout`; общий кэш этапов `work/` | служебное |

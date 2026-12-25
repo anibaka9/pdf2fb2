@@ -130,6 +130,18 @@ def test_align_handles_insertions_and_moves():
     assert all(j == i + 1 for i, j in pairs)
 
 
+def test_missing_split_by_pdf_layer():
+    # пропущено 6 слов: три есть в слое PDF (потерял конвейер), три — нет (расхождение эталона)
+    g = refeval.Side("aa bb cc dd ee ff gg hh ii jj kk ll".split(), {0}, [False] * 12)
+    book = "aa bb cc gg hh ii".split()
+    pairs = refeval.align(g.tokens, book, n=2)
+    layer = "aa bb cc dd ee ff gg hh ii".split()
+    assert refeval.missing_in_layer(g, pairs, layer) == {
+        "missing_layer": 0.25,
+        "missing_nolayer": 0.25,
+    }
+
+
 GOLD = {
     "slice": "test",
     "blocks": [

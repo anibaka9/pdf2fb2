@@ -138,6 +138,7 @@ description = "Потерялся пробел между словом и мат
 weight = "minor"
 caught = []
 seen = [
+  { book = "gut-69914-electricity", pages = "*", record = "2026-12-25 23f", fixed = true, note = "слово перед меткой сноски и слово после слиплись («Faradayproved»): пробел только промежутком" },
   { book = "ru-mccme-mathematica", pages = "232", record = "2026-12-25 вычитка review-1, ответ человека", note = "пробел после ∗ теряется, дальше так же" },
 ]
 
@@ -353,7 +354,7 @@ measured = { recall = 0.25, own = 0.25, masked = 3, runs = 12, by = "N2 3/12", d
 seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "NOTES по главам" },
   { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«¹⁾», Notes по главам" },
-  { book = "syn-ru-oldstyle-2", pages = "*", record = "2026-12-24 синтетика", note = "метки концевых примечаний — старинные цифры: 7 из 7 не связаны, «сноски» ✅" },
+  { book = "syn-ru-oldstyle-2", pages = "*", record = "2026-12-24 синтетика", note = "метки концевых примечаний — старинные цифры: 7 из 7 не связаны, «сноски» ✅; 23f: цифры читаются, сноски F1 80%, «сноски» ❌ — сноска без ссылки и пустая" },
 ]
 
 [[defect]]

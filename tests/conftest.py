@@ -212,4 +212,3 @@ def scan_text_pdf(tmp_path: Path) -> Path:
     path = tmp_path / "scan_text.pdf"
     doc.save(path)
     return path
-

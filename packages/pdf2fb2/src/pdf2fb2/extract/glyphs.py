@@ -134,6 +134,7 @@ TEX_NAMES = {
 # горизонтальной фигурной скобки, черта «↦» — не символы, убираются
 TEX_DROP = re.compile(r"^(radicalvertex|radicaltp|bracehtip\w+|mapstochar|radicalex)$")
 DROP = "\0"  # «убрать символ» в ответе _from_name
+SPACE_GAP = 0.2  # промежуток между глифами от 0.2 кегля — пробел между словами
 # OMX (CMEX): код 0 — «parenleftbig», а в CFF код 0 не кодируется
 CMEX_ZERO = "("
 DOUBLE_STRUCK = {"C": "ℂ", "H": "ℍ", "N": "ℕ", "P": "ℙ", "Q": "ℚ", "R": "ℝ", "Z": "ℤ"}
@@ -420,6 +421,7 @@ def fix_page(doc: pymupdf.Document, pno: int, cache: dict[int, Font]) -> dict[tu
         for ln in b.get("lines", [])
         for s in ln["spans"]
         if any(c["c"] == FFFD or _pua(c["c"]) for c in s["chars"])
+        for s in [dict(s, dir=tuple(round(x, 3) for x in ln["dir"]))]
     ]
     if not spans:
         return {}
@@ -449,8 +451,22 @@ def fix_page(doc: pymupdf.Document, pno: int, cache: dict[int, Font]) -> dict[tu
         drawing = bool(DRAWING_FONT.match(s["font"]))
         old = "".join(c["c"] for c in s["chars"])
         new = []
+        prev = None
         for c in s["chars"]:
             ch = c["c"]
+            # пробелы между словами — промежутком без глифа пробела; MuPDF ставит их сам, но
+            # не у глифов без Unicode («Номинация«Студентыиаспиранты»»): ставим по промежутку
+            if (
+                prev is not None
+                and s["dir"] == (1.0, 0.0)
+                and (bad(ch) or bad(prev["c"]))
+                and c["bbox"][0] - prev["bbox"][2] >= SPACE_GAP * s["size"]
+                and new
+                and not new[-1].endswith(" ")
+                and ch != " "
+            ):
+                new.append(" ")
+            prev = c
             if ch == FFFD:
                 code = codes.get(where.get(id(c), ()))
                 w = c["bbox"][2] - c["bbox"][0]

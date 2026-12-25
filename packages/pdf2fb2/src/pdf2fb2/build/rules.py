@@ -333,12 +333,15 @@ def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[
     """Строка -> inlines: курсив/полужирный, надстрочные; маркеры сносок -> NoteRef."""
     size = ln.size
     base = _base(ln)
+    code_line = _is_code(ln)  # строка кода целиком — у неё своё оформление
     out: list[Inline] = []
     for i, s in enumerate(ln.spans):
         text = s.text  # мягкие переносы решаются при склейке строк
         if not text:
             continue
         style = _span_style(s, size, base)
+        if style and text.strip() == NOT_SIGN:
+            style = None  # знак переноса FineReader мелким span («раз¬») — не надстрочный
         sup = style == "sup"
         m = _NOTE_LABEL.match(text) if sup else None
         if m and m.group(1) in labels:
@@ -355,17 +358,50 @@ def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[
             out.append(Text(star.group(2)))
             ctx.stats["note_refs"] += 1
             continue
+        lead = trail = ""
+        mono = s.mono and not code_line and bool(text.strip())
+        if mono:
+            # «файл hello.c»: моноширинное слово в строке (T7) — <code>, пробелы вокруг — нет
+            core = text.strip()
+            i0 = text.index(core)
+            lead, trail = text[:i0], text[i0 + len(core) :]
+            text = core
         node: Inline = Text(text)
         if style and text.strip():
             node = Styled(style, [node])
+        if mono:
+            node = Styled("code", [node])
         if s.italic and text.strip():
             node = Styled("emphasis", [node])
         if s.bold and text.strip() and not _all_bold(ln):
             node = Styled("strong", [node])
-        out.append(node)
+        out += [x for x in (Text(lead), node, Text(trail)) if not isinstance(x, Text) or x.text]
         if sup:
             out += _gap_after(ln, i, out[:-1])
-    return _merge(out)
+    return _merge(_join_code(out))
+
+
+def _is_code_inline(x: Inline) -> bool:
+    return isinstance(x, Styled) and x.style == "code"
+
+
+def _join_code(xs: list[Inline]) -> list[Inline]:
+    """«<code>The</code> <code>copyright</code>» (span на слово) → один <code> с пробелами."""
+    out: list[Inline] = []
+    for x in xs:
+        if (
+            _is_code_inline(x)
+            and len(out) >= 2
+            and isinstance(out[-1], Text)
+            and not out[-1].text.strip()
+            and _is_code_inline(out[-2])
+        ):
+            gap = out.pop()
+            prev = out.pop()
+            assert isinstance(prev, Styled) and isinstance(x, Styled)
+            x = Styled("code", _merge(prev.children + [gap] + x.children))
+        out.append(x)
+    return out
 
 
 def _gap_after(ln: Line, i: int, before: list[Inline]) -> list[Inline]:
@@ -524,6 +560,10 @@ def _dehyphenate(tail: str, head: str, ctx: Ctx) -> tuple[str, str]:
     if tail.endswith("\u00ad"):
         ctx.stats["hyphen_soft"] += 1
         return "", tail[:-1]
+    if tail.endswith(NOT_SIGN) and len(tail) >= 2 and tail[-2].isalpha() and head[:1].isalpha():
+        # «¬» после буквы в конце строки — знак переноса FineReader (P4): слово склеивается
+        ctx.stats["hyphen_not_sign"] += 1
+        return "", tail[:-1]
     if not tail.endswith(("-", "\u2010")) or len(tail) < 2 or not tail[-2].isalpha():
         return " ", tail
     m1 = re.search(r"([^\W\d_]+)[-\u2010]$", tail)
@@ -541,11 +581,18 @@ def _dehyphenate(tail: str, head: str, ctx: Ctx) -> tuple[str, str]:
     return "", tail[:-1]
 
 
+NOT_SIGN = "\u00ac"  # «¬»: FineReader ставит его на перенос слова
+# «¬» после буквы перед пробелом или в конце — перенос, не склеенный со следующей строкой
+# (конец абзаца, страница); логическое «¬P» стоит перед буквой, его не трогаем
+_STRAY_NOT_SIGN = re.compile(r"(?<=[^\W\d_])\u00ac(?=\s|$)")
+
+
 def _sanitize_inlines(xs: list[Inline]) -> list[Inline]:
-    """Мягкие переносы внутри строк в книге не нужны."""
+    """Мягкие переносы и оставшиеся знаки переноса «¬» внутри строк в книге не нужны."""
     for x in xs:
         if isinstance(x, Text):
             x.text = x.text.replace("\u00ad", "").replace("\t", " ")
+            x.text = _STRAY_NOT_SIGN.sub("", x.text)
         elif isinstance(x, Styled):
             _sanitize_inlines(x.children)
     return xs
@@ -1478,7 +1525,7 @@ def _band_text(b: list[Line]) -> str:
 
 def _continues_cell(prev: str, nxt: str) -> bool:
     """Следующая строка ячейки продолжает текст предыдущей: перенос слова или строчная буква."""
-    return bool(prev and nxt) and (prev.endswith(("-", "­")) or nxt[0].islower())
+    return bool(prev and nxt) and (prev.endswith(("-", "­", NOT_SIGN)) or nxt[0].islower())
 
 
 def _wrapped(bands: list[list[list[Line]]]) -> bool:

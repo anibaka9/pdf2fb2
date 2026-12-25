@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pdf2fb2.build.rules import Built, build
 from pdf2fb2.checks import report as checks
-from pdf2fb2.extract import glyphs
+from pdf2fb2.extract import accents, glyphs
 from pdf2fb2.extract.ocr import (
     MERGE_VERSION,
     LayerCheck,
@@ -101,8 +101,9 @@ class Job:
         if cache.exists() and not force:
             doc = Doc.load(cache)
             # IR, извлечённый до починки символов (23f), чинится при загрузке: новая версия
-            # этапа выбросила бы и оплаченное распознавание
+            # этапа выбросила бы и оплаченное распознавание; так же — диакритика (23h)
             glyphs.repair(doc, self.src)
+            accents.repair(doc, self.src)
             return doc
         doc = self._extract(progress=progress)
         doc.save(cache)
@@ -164,6 +165,7 @@ class Job:
             old = checks.Check(**json.loads(start.with_suffix(".check.json").read_text("utf-8")))
             cached = Doc.load(start)
             glyphs.repair(cached, self.src)  # кэш до починки символов (23f)
+            accents.repair(cached, self.src)  # и до сведения диакритики (23h)
             have = {p.index for p in cached.pages if p.ocr}
             if start.name.endswith(".vlm.json") and f".{mode}." not in start.name:
                 # кэш прежнего сведения: строки сводятся заново по ответам VLM из кэша

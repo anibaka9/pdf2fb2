@@ -401,7 +401,7 @@ def note_refs(book: Book) -> list[str]:
 
 # --- слова -----------------------------------------------------------------------------
 
-_HYPHENS = "-\u2010\u2011\u00ad"
+_HYPHENS = "-\u2010\u2011\u00ad\u00ac"  # и «¬» FineReader
 
 
 _OPTIONAL = "\x00"
@@ -425,7 +425,8 @@ def _line_text(ln: Line) -> str:
         return f" \x00{ln.text.strip()} "
     out: list[str] = []
     for s in ln.spans:
-        sup = bool(s.flags & 1) or s.size < 0.8 * ln.size
+        # знак переноса «¬» мелким span — не надстрочный (сборка тоже так считает)
+        sup = (bool(s.flags & 1) or s.size < 0.8 * ln.size) and s.text.strip() != "\u00ac"
         if sup and _LABEL.match(s.text):
             out.append(f" \x00{s.text.strip()} ")  # метка: в книге ссылка или <sup>
         elif sup:

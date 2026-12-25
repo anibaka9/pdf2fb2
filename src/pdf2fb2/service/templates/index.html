@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pdf2fb2</title>
+<style>
+body {{ font: 16px/1.45 system-ui, sans-serif; max-width: 860px; margin: 2em auto; padding: 0 1em; color: #222; }}
+h1 {{ font-size: 1.4em; }}
+table {{ border-collapse: collapse; width: 100%; }}
+td, th {{ text-align: left; padding: .35em .5em; border-bottom: 1px solid #ddd; vertical-align: top; }}
+.muted {{ color: #777; font-size: .9em; }}
+progress {{ width: 12em; }}
+#drop {{ border: 2px dashed #aaa; border-radius: 8px; padding: 1.5em; text-align: center; margin: 1em 0; }}
+#drop.over {{ border-color: #36c; background: #f3f7ff; }}
+details {{ margin-top: 2em; }}
+summary {{ cursor: pointer; color: #555; }}
+button.link {{ background: none; border: none; padding: 0; color: #36c; font: inherit; cursor: pointer; text-decoration: underline; }}
+</style></head><body>
+<h1>PDF → FB2</h1>
+<div id="drop">Перетащите PDF сюда или <input type="file" id="file" accept=".pdf,application/pdf" multiple>
+<div id="msg" class="muted"></div></div>
+<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{rebuild_all}</p>
+<table><tr><th>Книга</th><th>Статус</th><th></th></tr>
+{rows}
+</table>
+{eval}
+<script>
+const msg = document.getElementById('msg');
+async function send(files) {{
+  for (const f of files) {{
+    msg.textContent = 'Загружаю ' + f.name + '…';
+    const r = await fetch('api/upload', {{method: 'POST', body: f,
+      headers: {{'X-Filename': encodeURIComponent(f.name), 'Content-Type': 'application/pdf'}}}});
+    msg.textContent = r.ok ? 'Готово: ' + f.name : 'Ошибка: ' + await r.text();
+  }}
+  setTimeout(() => location.reload(), 500);
+}}
+async function rebuild(btn, id) {{
+  const all = !id;
+  if (all && !confirm('Пересобрать все готовые книги текущей версией?')) return;
+  btn.disabled = true;
+  const r = await fetch(all ? 'api/rebuild' : 'api/rebuild/' + id, {{method: 'POST'}});
+  if (!r.ok) {{ alert('Не вышло: ' + await r.text()); btn.disabled = false; return; }}
+  location.reload();
+}}
+async function shelf(btn, id, to) {{
+  btn.disabled = true;
+  const r = await fetch('api/shelf/' + id, {{method: 'POST', body: to}});
+  if (!r.ok) {{ alert('Не вышло: ' + await r.text()); btn.disabled = false; return; }}
+  location.reload();
+}}
+document.getElementById('file').onchange = e => send(e.target.files);
+const drop = document.getElementById('drop');
+drop.ondragover = e => {{ e.preventDefault(); drop.classList.add('over'); }};
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => {{ e.preventDefault(); drop.classList.remove('over'); send(e.dataTransfer.files); }};
+{refresh}
+</script></body></html>

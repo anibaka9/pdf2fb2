@@ -1,0 +1,67 @@
+#notebtn { font: inherit; color: #06c; background: none; border: 0; padding: 0;
+  cursor: pointer; text-decoration: underline; }
+#rv-bar { display: none; }
+body.review { padding-top: 2.4em; }
+body.review #rv-bar { display: flex; position: fixed; top: 0; left: 0; right: 0; z-index: 30;
+  gap: .45em; align-items: center; padding: .3em .6em; background: #fff;
+  border-bottom: 1px solid #ccc; font: 14px system-ui, sans-serif; white-space: nowrap; }
+#rv-bar button, #rv-sheet button, #rv-list button { font: inherit; padding: .3em .7em;
+  border: 1px solid #bbb; border-radius: 1em; background: #fafafa; color: #222;
+  cursor: pointer; }
+#rv-bar .rv-seen.on, .rv-pgseen.on { background: #bfe5c0; border-color: #3a3; }
+#rv-bar .rv-x { margin-left: auto; }
+.rv-in { color: #b80; }
+@media (max-width: 500px) { body.review #rv-bar { font-size: 13px; gap: .3em; padding: .3em .4em; }
+  #rv-bar button { padding: .3em .5em; } }
+.rv-task { color: #777; }
+@media (min-width: 801px) {
+  body.review.split #pdf { top: 2.4em; height: calc(100vh - 2.4em); } }
+mark.rv { background: #ffb6b670; color: inherit; border-bottom: 2px solid #e06060;
+  cursor: pointer; }
+mark.rv-minor { background: #ffe48a70; border-bottom-color: #d4a800; }
+mark.rv-blocker { background: #ff8a8a90; }
+.rv-el { box-shadow: -6px 0 0 #e06060; }
+#rv-fab { display: none; position: fixed; z-index: 40; font: 15px system-ui, sans-serif;
+  padding: .55em 1em; background: #36c; color: #fff; border: 0; border-radius: 1.5em;
+  box-shadow: 0 2px 6px #0005; }
+#rv-sheet { position: fixed; top: 0; left: 0; right: 0; z-index: 50; max-width: 40em;
+  margin: 0 auto; background: #fff; border-bottom: 3px solid #36c; padding: .6em .8em;
+  font: 15px system-ui, sans-serif; box-shadow: 0 4px 14px #0004; }
+#rv-sheet textarea { width: 100%; box-sizing: border-box; min-height: 4.5em; margin-top: .4em;
+  font: 16px system-ui, sans-serif; }
+.rv-q { font-size: .9em; max-height: 5.5em; overflow: auto; }
+.rv-row { display: flex; gap: .5em; flex-wrap: wrap; margin-top: .45em; align-items: center; }
+#rv-sheet button.on { background: #ffe27a; border-color: #d4a800; }
+#rv-sheet .rv-save { background: #36c; color: #fff; border-color: #36c; }
+.rv-err { color: #c00; font-size: .9em; }
+#rv-list { position: fixed; top: 2.4em; right: 0; z-index: 45; width: min(26em, 100vw);
+  box-sizing: border-box; max-height: 70vh; overflow: auto; background: #fff;
+  border: 1px solid #ccc; box-shadow: 0 4px 14px #0003; padding: .5em .7em;
+  font: 14px system-ui, sans-serif; }
+#rv-list .rv-close { margin-left: auto; }
+.rv-item { padding: .4em 0; border-bottom: 1px solid #eee; cursor: pointer; }
+.muted { color: #777; }
+.pg .rv-pgseen { display: none; position: absolute; bottom: 4px; right: 6px; z-index: 2;
+  font: 12px system-ui, sans-serif; padding: .25em .7em; border: 1px solid #bbb;
+  border-radius: 1em; background: #fffe; cursor: pointer; }
+body.review .pg .rv-pgseen { display: block; }
+body.review .pg.rv-viewed { outline: 3px solid #6c6; }
+body.review .pg.rv-task .pn { color: #b80; font-weight: bold; }
+mark.rvj { background: #b6d4ff90; color: inherit; border-bottom: 2px dashed #3570d0;
+  cursor: pointer; }
+mark.rvj-yes { background: #bfe5c070; border-bottom: 2px solid #3a3; }
+mark.rvj-no { background: none; border-bottom: 2px dotted #aaa; }
+mark.rvj-unsure { background: #ffe0b070; border-bottom-color: #d80; }
+.rvj-el { background: #b6d4ff38; box-shadow: inset 4px 0 0 #3570d0; }
+.rvj-el.rvj-done { background: none; box-shadow: inset 4px 0 0 #aaa; }
+.rv-el.rvj-el { box-shadow: -6px 0 0 #e06060, inset 4px 0 0 #3570d0; }
+#rv-sheet.rvj-sheet { border-bottom-color: #3570d0; max-height: 80vh; overflow: auto; }
+.rvj-card { border-top: 1px solid #ddd; margin-top: .45em; padding-top: .35em; }
+.rvj-card textarea { min-height: 2.4em !important; }
+#rv-sheet .rvj-v { padding: .45em 1em; }
+#rv-sheet .rvj-v.yes.on { background: #bfe5c0; border-color: #3a3; }
+#rv-sheet .rvj-v.no.on { background: #ddd; border-color: #777; }
+#rv-sheet .rvj-v.unsure.on { background: #ffe0b0; border-color: #d80; }
+#rv-bar .rv-judge { border-color: #3570d0; color: #3570d0; }
+.rvj-mk { display: inline-block; width: 1em; color: #3570d0; }
+.rvj-mk.yes { color: #3a3; } .rvj-mk.no { color: #999; } .rvj-mk.unsure { color: #d80; }

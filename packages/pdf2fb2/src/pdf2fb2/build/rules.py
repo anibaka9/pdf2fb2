@@ -160,6 +160,7 @@ def build(
         forms, form_lines = _formulas(pno, flow, ctx, headings)
         figs += forms
         flow = [ln for ln in flow if ln.id not in form_lines]
+        _count_layout_as_text(pno, lines, flow, ctx)
         if not flow and not figs and doc.pages[pno].images and not doc.pages[pno].scanned:
             figs = [_page_image(pno, ctx)]  # страница-картинка (обложка, вклейка)
         margin = _page_margins(pno, flow, ctx)
@@ -985,6 +986,34 @@ def _page_image(pno: int, ctx: Ctx) -> tuple[float, Item]:
     bid = _render(pno, ctx.pdf[pno].rect, ctx)
     ctx.stats["page_images"] += 1
     return (0.0, Item("image", [], image=Image(bid, sources=[f"img:p{pno}"])))
+
+
+def _region_lines(r: tuple, lines: list[Line]) -> list[Line]:
+    """Строки, центр которых — в области `r` модели разметки."""
+    out = []
+    for ln in lines:
+        cx, cy = (ln.bbox[0] + ln.bbox[2]) / 2, (ln.bbox[1] + ln.bbox[3]) / 2
+        if r[0] - 2 <= cx <= r[2] + 2 and r[1] - 2 <= cy <= r[3] + 2:
+            out.append(ln)
+    return out
+
+
+def _count_layout_as_text(pno: int, lines: list[Line], flow: list[Line], ctx: Ctx) -> None:
+    """Счётчик для замеров (этап 23e): области «таблица» и «рисунок» модели разметки, чьи
+    строки (больше половины) остались абзацами — рисунок или таблица стали строками текста."""
+    page = ctx.doc.pages[pno]
+    if page.scanned:
+        return
+    left = {ln.id for ln in flow}
+    for r in page.layout:
+        if r[4] not in ("table", "picture"):
+            continue
+        got = _region_lines(r, lines)
+        if len(got) < 3:
+            continue
+        ctx.stats[f"layout_{r[4]}s"] += 1
+        if sum(ln.id in left for ln in got) > len(got) / 2:
+            ctx.stats[f"layout_{r[4]}s_as_text"] += 1
 
 
 # столько длинных строк поверх картинки — это текст на фоне, а не подписи рисунка

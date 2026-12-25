@@ -300,3 +300,99 @@ def test_wide_space_after_period_does_not_split_paragraph(tmp_path):
     assert len(texts) == 2, "\n".join(texts)
     assert "damp. The sky seemed near" in texts[0] and "everything. As through" in texts[0], texts
     assert texts[1].startswith("A new paragraph"), texts
+
+
+def _note_texts(built) -> dict[str, str]:
+    return {n.label: inline_text(n.content[0].inlines).strip() for n in built.book.notes}
+
+
+def test_bracket_endnotes_gutenberg(tmp_path):
+    """Gutenberg из HTML (mythology, 23g): ссылки в тексте — «[1]» обычным кеглем, примечания —
+    «[N] …» в разделе «Notes to Volume I.» в конце; строки нескольких примечаний подряд без
+    отступа слиплись в один абзац — режутся по следующей метке."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    pg = doc.new_page(width=420, height=600)
+    pg.insert_text((40, 60), "CHAPTER I.", fontsize=16, fontname="tibo")
+    y = line(pg, 100, [("The founder of the college [1] was a king and", 10, 0)], x=52)
+    y = line(pg, y, [("the philosopher [2] wrote about it at length, and so", 10, 0)])
+    y = line(pg, y, [("did the chronicler [3] in his time.", 10, 0)], justify=False)
+    pg = doc.new_page(width=420, height=600)
+    pg.insert_text((40, 60), "Notes to Volume I.", fontsize=16, fontname="tibo")
+    y = 100
+    lines = ["[1] Henry VI. founder of Eton.", "[2] Dr. Priestley, on", "Necessity.", "[3] Eusebii"]
+    for t in lines:
+        pg.insert_text((40, y), t, fontsize=10, fontname="tiro")
+        y += 14
+    pg.insert_text((40, y), "Chron. p. 10.", fontsize=10, fontname="tiro")
+    doc.set_toc([[1, "CHAPTER I.", 1], [1, "Notes to Volume I.", 2]])
+    pdf = tmp_path / "g.pdf"
+    doc.save(pdf)
+    ir = extract(pdf)
+    built = build(ir, pdf)
+    assert _note_texts(built) == {
+        "1": "Henry VI. founder of Eton.",
+        "2": "Dr. Priestley, on Necessity.",
+        "3": "Eusebii Chron. p. 10.",
+    }, _note_texts(built)
+    (p,) = [b for b in built.book.sections[0].content if isinstance(b, Para)]
+    assert [r.label for r in refs(p)] == ["1", "2", "3"], p.inlines
+    assert "[1]" not in inline_text(p.inlines)
+    report = checks.run(ir, built.book, extra_dropped=built.dropped)
+    assert status_of(report, "происхождение") == checks.OK, report.markdown()
+    # «[1]» ссылки и метки примечаний — в книге ссылкой и заголовком сноски, не потеряны
+    assert status_of(report, "покрытие слов") == checks.OK, report.markdown()
+
+
+def test_endnotes_after_each_chapter_numbered_through(tmp_path):
+    """Einstein (23g): блок «Notes» после каждой главы, метки «1)» надстрочные, нумерация
+    сквозная — второй блок начинается с «2)», а не с «1»."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    for ch, lab in [("One", "1"), ("Two", "2")]:
+        pg = doc.new_page(width=420, height=600)
+        pg.insert_text((40, 60), f"Chapter {ch}", fontsize=16, fontname="tibo")
+        y = line(pg, 100, [("The paragraph speaks of practically rigid", 10, 0)], x=52)
+        y = line(pg, y, [("bodies.", 10, 0), (f"{lab})", 6, 4), (" And then it ends.", 10, 0)])
+        y = line(pg, y + 10, [("Notes", 10, 0)], justify=False, x=180)
+        line(pg, y + 4, [(f"{lab}) A note to chapter {ch.lower()}.", 10, 0)], justify=False)
+    doc.set_toc([[1, "Chapter One", 1], [1, "Chapter Two", 2]])
+    pdf = tmp_path / "e.pdf"
+    doc.save(pdf)
+    built = build(extract(pdf), pdf)
+    assert _note_texts(built) == {"1": "A note to chapter one.", "2": "A note to chapter two."}
+    for sec in built.book.sections:
+        (p,) = [b for b in sec.content if isinstance(b, Para)]
+        assert len(refs(p)) == 1, p.inlines
+
+
+def test_endnotes_grouped_by_chapter(tmp_path):
+    """Lessig (23g): раздел NOTES в конце, примечания по главам — рубрика и «1. …» заново в
+    каждой группе; надстрочные «1», «2», потом снова «1» в тексте — к своей группе."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    for ch, n in [("One", 2), ("Two", 1)]:
+        pg = doc.new_page(width=420, height=600)
+        pg.insert_text((40, 60), f"Chapter {ch}", fontsize=16, fontname="tibo")
+        y = 100
+        for k in range(1, n + 1):
+            y = line(pg, y, [("A claim that needs a source.", 10, 0), (str(k), 6, 4)], x=52)
+            y = line(pg, y, [("And the paragraph ends here.", 10, 0)], justify=False)
+    pg = doc.new_page(width=420, height=600)
+    pg.insert_text((40, 60), "NOTES", fontsize=16, fontname="tibo")
+    y = line(pg, 100, [("Links in these notes may be unstable.", 10, 0)], justify=False)
+    for t in ["CHAPTER ONE", "1. First source.", "2. Second source.", "CHAPTER TWO", "1. Third."]:
+        y = line(pg, y + 4, [(t, 10, 0)], justify=False)
+    doc.set_toc([[1, "Chapter One", 1], [1, "Chapter Two", 2], [1, "NOTES", 3]])
+    pdf = tmp_path / "l.pdf"
+    doc.save(pdf)
+    built = build(extract(pdf), pdf)
+    got = sorted((n.id, inline_text(n.content[0].inlines).strip()) for n in built.book.notes)
+    assert [t for _, t in got] == ["First source.", "Second source.", "Third."], got
+    ch1, ch2 = built.book.sections[:2]
+    ids1 = [r.note_id for p in ch1.content if isinstance(p, Para) for r in refs(p)]
+    ids2 = [r.note_id for p in ch2.content if isinstance(p, Para) for r in refs(p)]
+    assert len(ids1) == 2 and len(ids2) == 1 and ids2[0] not in ids1, (ids1, ids2)

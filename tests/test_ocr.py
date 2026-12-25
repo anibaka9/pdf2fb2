@@ -1,7 +1,6 @@
 """Сведение двух распознаваний: координаты строк — tesseract, текст — VLM."""
 
 import re
-import shutil
 from pathlib import Path
 
 import pytest
@@ -62,7 +61,7 @@ def test_genres_are_valid_fb2():
     assert set(GENRES) <= vals, set(GENRES) - vals
 
 
-@pytest.mark.skipif(not shutil.which("tesseract"), reason="нет tesseract")
+@pytest.mark.tesseract
 def test_scan_page_with_tesseract_only(scan_text_pdf, tmp_path):
     from pdf2fb2 import checks
     from pdf2fb2.build import build

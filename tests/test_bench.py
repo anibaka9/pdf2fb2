@@ -6,6 +6,8 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
+
 from pdf2fb2 import bench
 from pdf2fb2.cli import main
 
@@ -22,6 +24,7 @@ def _samples(tmp_path: Path, book_pdf: Path) -> Path:
     return samples
 
 
+@pytest.mark.slow
 def test_run_collects_numbers_and_outline(tmp_path, book_pdf):
     samples = _samples(tmp_path, book_pdf)
     (samples / "blocks").mkdir()
@@ -106,6 +109,7 @@ def test_previous_same_mode(tmp_path):
     assert bench.previous(runs, llm=False).name.endswith("-nollm.json")
 
 
+@pytest.mark.slow
 def test_cli_bench_twice_compares(tmp_path, book_pdf, capsys):
     samples = _samples(tmp_path, book_pdf)
     args = ["bench", "--no-llm", "--samples", str(samples), "--work", str(tmp_path / "w")]

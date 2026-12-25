@@ -9,6 +9,8 @@ uv run pre-commit install   # хуки на коммит: ruff check, ruff forma
 ./check --full               # всё — перед PR; итог в конце — для описания PR
 ```
 
+Тесты по отдельности — `uv run pytest`: по умолчанию без маркеров `slow` (сквозные `convert`, bench, mutate, holdout) и `layout` (настоящая модель разметки); все — `uv run pytest -m ""`, параллельно — `-n 2` (pytest-xdist). Тестам без `layout`/`slow` разметка страниц подменена пустой, с ними — настоящая модель с кэшем по хэшу страницы (`tests/conftest.py`); тест, которому важны области страницы, помечается `@pytest.mark.layout`. `tesseract` и `browser` — тесты, которым нужны tesseract или playwright с chromium: без них пропускаются. Почему так — [решение 0056](../decisions/0056-fast-tests.md).
+
 Для вызова моделей нужен ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key`; без ключа работает `--no-llm`. Модели по этапам и бюджет задаются в `src/pdf2fb2/config.toml`. Образцы PDF — в `~/books/samples` на сервере, не в git.
 
 ## Руководства

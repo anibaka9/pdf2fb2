@@ -7,6 +7,7 @@ import random
 import shutil
 
 import pymupdf
+import pytest
 
 from pdf2fb2 import holdout as ho
 from pdf2fb2.cli import main
@@ -152,6 +153,7 @@ def test_compare_reports_changes():
     assert ho.compare(new, new).endswith("без изменений")
 
 
+@pytest.mark.slow
 def test_cli_holdout_no_llm(tmp_path, book_pdf):
     root = tmp_path / "set"
     root.mkdir()

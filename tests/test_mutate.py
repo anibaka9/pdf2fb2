@@ -6,21 +6,29 @@ from __future__ import annotations
 import json
 
 import pytest
+from conftest import make_book_pdf, real_layout
 
 from pdf2fb2 import checks
 from pdf2fb2 import mutate as M
 from pdf2fb2.book import Para, Styled, Text, plain
 
 
-@pytest.fixture
-def base(book_pdf, tmp_path):
-    return M.load_base(book_pdf, tmp_path / "work")
+@pytest.fixture(scope="module")
+def base(tmp_path_factory):
+    """Одна основа на модуль: сборка с разметкой и свидетелем дорогая, а мутанты основу не
+    меняют (это проверяет `test_mutation_is_reproducible_and_does_not_touch_base`)."""
+    d = tmp_path_factory.mktemp("mutate")
+    with pytest.MonkeyPatch.context() as mp:
+        real_layout(mp)
+        return M.load_base(make_book_pdf(d / "book.pdf"), d / "work")
 
 
+@pytest.mark.slow
 def test_base_is_green(base):
     assert base.report.status == checks.OK, base.report.markdown()
 
 
+@pytest.mark.slow
 def test_lost_line_caught_by_provenance(base):
     row = M.run_mutant(base, M.MUTS["T1"], 0.2)
     assert row["sites"] >= 1
@@ -28,17 +36,20 @@ def test_lost_line_caught_by_provenance(base):
     assert "происхождение" in {r["check"] for r in row["reacted"]}
 
 
+@pytest.mark.slow
 def test_line_dropped_by_rule_not_caught(base):
     """Строка, выброшенная правилом с причиной, для отчёта — законно выброшенная."""
     row = M.run_mutant(base, M.MUTS["T1-rule"], 0.2)
     assert row["sites"] >= 1 and not row["caught"]
 
 
+@pytest.mark.slow
 def test_model_addition_caught_by_extra(base):
     row = M.run_mutant(base, M.MUTS["T2-model"], 0.2)
     assert row["own"], row
 
 
+@pytest.mark.slow
 def test_extraction_error_caught_by_witness(base):
     """Символы вместо цифр в IR сверка с IR не видит, а свидетель «символы» видит — прямо в
     книге; та же порча после извлечения ловится и покрытием."""
@@ -50,6 +61,7 @@ def test_extraction_error_caught_by_witness(base):
     assert book["own"]
 
 
+@pytest.mark.slow
 def test_bad_ocr_layer_caught_by_image(base):
     """Чужой плохой OCR-слой: слой испорчен, картинка страницы — нет. Свидетель сверяет
     своё распознавание картинки с книгой."""
@@ -57,6 +69,7 @@ def test_bad_ocr_layer_caught_by_image(base):
     assert "сверка с картинкой" in {r["check"] for r in row["reacted"]}, row
 
 
+@pytest.mark.slow
 def test_mutation_is_reproducible_and_does_not_touch_base(base):
     before = [plain(p.inlines) for p in M.body_paras(base.book)]
     a = M.MUTS["P1"].fn(base, M.random.Random("x"), 0.5)
@@ -70,6 +83,7 @@ def test_mutation_is_reproducible_and_does_not_touch_base(base):
     )
 
 
+@pytest.mark.slow
 def test_save_writes_fb2_and_sites(base, tmp_path):
     out = tmp_path / "mut"
     out.mkdir()

@@ -28,6 +28,7 @@ build-backend = "uv_build"
 dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.8",
 ]
 
@@ -39,6 +40,15 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# быстрый прогон по умолчанию — без `slow` и `layout`; все тесты — `pytest -m ""`
+# (`./check --full`). Подмена модели разметки для остальных — tests/conftest.py.
+addopts = ["-m", "not slow and not layout", "--strict-markers"]
+markers = [
+    "layout: настоящая модель разметки PyMuPDF (области страницы важны для проверки)",
+    "tesseract: нужна программа tesseract (без неё тест пропускается)",
+    "browser: нужны playwright и chromium (extra lab)",
+    "slow: полный convert, bench, mutate, holdout — сквозные прогоны",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "src/pdf2fb2/service.py" = ["E501"]  # HTML-шаблон страницы

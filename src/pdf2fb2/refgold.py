@@ -12,7 +12,7 @@ HTML вычитанных страниц Викитеки) → последов�
 картинки, ссылки на номера страниц и библиографию — пропуск (их текста в эталоне нет).
 
 Файл эталона — `~/books/reference/gold/<имя PDF>.json`, оценка книги по нему —
-`refeval.py`, как собран набор — `docs/evals.md`, разд. 9.
+`refeval.py`, как собран набор — `docs/reports/2026-12-24-reference-set.md`.
 """
 
 from __future__ import annotations

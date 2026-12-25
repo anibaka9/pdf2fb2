@@ -222,7 +222,8 @@ def test_score_and_changes(fb2, tmp_path):
 
 
 def test_catalog_classes_known():
-    """Классы каталога: в утверждениях можно ссылаться на все из приложения А evals.md."""
+    """Классы каталога: в утверждениях можно ссылаться на все из приложения А
+    docs/research/2026-12-24-evals.md."""
     cat = defects.load()
     for cls in ("T1", "T3", "T5", "P1", "P2", "S1", "S4", "N1", "N2", "B1", "F3", "D1"):
         assert cls in cat

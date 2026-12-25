@@ -182,3 +182,59 @@ def test_outline_compare():
     assert (sc.matched, sc.expected, sc.found) == (2, 3, 3)
     assert sc.missing == ["Missing"] and sc.extra == ["junk"]
     assert sc.levels == 1.0
+
+
+def test_word_label_merges_with_title():
+    """«Experiment II.» и сразу за ним название — один заголовок (по оформлению)."""
+    items = [_h("Experiment II.", 1), _h("Electrification of a Conductor.", 1), Item("para")]
+    items += [_h("Theorem I.", 1), Item("para")]
+    out = fix_levels(items, _text, typographic=True)
+    got = [_text(i) for i in out if i.kind == "heading"]
+    assert got == ["Experiment II. Electrification of a Conductor.", "Theorem I."]
+
+
+def test_bookmark_word_label_finds_bare_number():
+    """Закладка «Section I.», а на странице только «I.» — вариант без слова."""
+    from pdf2fb2.build.headings import title_variants
+
+    assert "i" in title_variants("Section I.")
+    assert "3" in title_variants("Глава 3")
+    assert title_variants("Chapter I. Foo") == ("chapter i foo", "foo")
+
+
+def _typo_pdf(tmp_path: Path) -> Path:
+    """Без закладок и оглавления: глава с названием в две строки (вторая со строчной),
+    формула капсом, запись каталога — начало крупнее, дальше текст кеглем основного."""
+    doc = pymupdf.open()
+    for k, (a, b) in enumerate([("On the relations of", "land and people"), ("Second", None)]):
+        pg = doc.new_page(width=420, height=600)
+        pg.insert_text((60, 60), a, fontsize=14, fontname="tibo")
+        y = 80
+        if b:
+            pg.insert_text((60, y), b, fontsize=14, fontname="tibo")
+            y += 20
+        y += 10
+        for t in body_lines(k, 12):
+            pg.insert_text((40, y), t, fontsize=10, fontname="tiro")
+            y += 14
+        pg.insert_text((150, y + 10), "AB < CD.", fontsize=10, fontname="Symbol")
+        y += 40
+        big = "Greswell’s Fasti Temporis Catholici."
+        pg.insert_text((40, y), big, fontsize=12, fontname="tiro")
+        x = 40 + pymupdf.get_text_length(big + " ", "tiro", 12)
+        rest = "4 vols. 8vo. £2 net. Tables and Introduction."
+        pg.insert_text((x, y), rest, fontsize=10, fontname="tiro")
+        y += 20
+        for t in body_lines(k + 5, 4):
+            pg.insert_text((40, y), t, fontsize=10, fontname="tiro")
+            y += 14
+    pdf = tmp_path / "typo.pdf"
+    doc.save(pdf)
+    return pdf
+
+
+def test_typographic_two_line_title_and_false_headings(tmp_path):
+    built, _ = _convert(_typo_pdf(tmp_path))
+    assert built.structure["source"] == "оформление"
+    got = [t for _, t in _titles(built.book)]
+    assert got == ["On the relations of land and people", "Second"], got

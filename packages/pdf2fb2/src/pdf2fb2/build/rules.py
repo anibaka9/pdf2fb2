@@ -1694,20 +1694,11 @@ def _grid(lines: list[Line]) -> list[list[list[Line]]] | None:
 
 # --- формулы ----------------------------------------------------------------------------
 
-# шрифты формул TeX (math italic, symbols, extensions: CMMI10, SCBSY10, LMMathItalic…),
-# AMS, Word (Cambria Math), STIX; у Symbol считаем не-маркеры
-_MATH_FONT = re.compile(
-    r"^(?:[A-Z]{6}\+)?(?:\w*?(?:MI|SY|EX)\d+$|MSAM|MSBM|EUFM|EUSM|EUEX|LMMath|STIXMath|"
-    r"STIXGeneral-Italic|CambriaMath|Cambria-Math|Cambria Math|XITSMath|Asana|rsfs|esint|wasy)",
-    re.I,
-)
 _TEXT_WORD = re.compile(r"[^\W\d_]{3,}")
 
 
 def _is_math(s: Span) -> bool:
-    if s.mono or re.search(r"TT|Mono|Courier|Consol", s.font):
-        return False  # CMTTSY10 и подобные — моноширинный код, не формула
-    return bool(_MATH_FONT.match(s.font)) or (s.font.startswith("Symbol") and s.text.strip() != "•")
+    return s.math
 
 
 def _math_share(ln: Line) -> float:

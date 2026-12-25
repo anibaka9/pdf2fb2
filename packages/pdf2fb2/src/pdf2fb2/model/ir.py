@@ -28,6 +28,14 @@ DROPPED = frozenset({HEADER, PAGENUM, BLANK, NOTICE})
 # флаги span в PyMuPDF
 F_SUPER, F_ITALIC, F_SERIF, F_MONO, F_BOLD = 1, 2, 4, 8, 16
 
+# шрифты формул TeX (math italic, symbols, extensions: CMMI10, SCBSY10, LMMathItalic…),
+# AMS, Word (Cambria Math), STIX; у Symbol считаем не-маркеры
+_MATH_FONT = re.compile(
+    r"^(?:[A-Z]{6}\+)?(?:\w*?(?:MI|SY|EX)\d+$|MSAM|MSBM|EUFM|EUSM|EUEX|LMMath|STIXMath|"
+    r"STIXGeneral-Italic|CambriaMath|Cambria-Math|Cambria Math|XITSMath|Asana|rsfs|esint|wasy)",
+    re.I,
+)
+
 
 @dataclass
 class Span:
@@ -53,6 +61,15 @@ class Span:
     def mono(self) -> bool:
         return bool(self.flags & F_MONO) or bool(
             re.search(r"mono|courier|tt\d|consol", self.font, re.I)
+        )
+
+    @property
+    def math(self) -> bool:
+        """Шрифт формул (TeX math italic, символы, AMS, Cambria Math…), не моноширинный."""
+        if self.mono or re.search(r"TT|Mono|Courier|Consol", self.font):
+            return False  # CMTTSY10 и подобные — моноширинный код, не формула
+        return bool(_MATH_FONT.match(self.font)) or (
+            self.font.startswith("Symbol") and self.text.strip() != "•"
         )
 
 

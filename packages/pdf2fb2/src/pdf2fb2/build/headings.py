@@ -10,6 +10,10 @@
    смещение нумерации (оно уже известно по номерам страниц, этап 3) даёт страницу PDF.
 3. **Оформление** — когда нет ни того, ни другого: короткие строки крупнее, жирные или
    капсом, одни в своей колонке; уровень — по нумерации («2.1» глубже «2») или по стилю.
+   Не заголовки: строки печатного оглавления, которое не сошлось с текстом; строка, где
+   крупно только начало; формула капсом; выделенная строка во всю ширину колонки, которую
+   вплотную продолжает строка текста. Вторая строка названия со строчной — продолжение
+   (кроме сканов).
 
 Ожидаемые заголовки (из 1–2) ищутся среди строк своей страницы по тексту, в порядке
 книги. Не нашёлся — заголовок из текста закладки/оглавления в начало его страницы
@@ -49,6 +53,11 @@ _LABEL = re.compile(
     r"^\s*(?:(?:глава|часть|раздел|книга|том|приложение|chapter|part|section|book|appendix|"
     r"лекция|lecture|§)\s*(?:[ivxlcdm]+|\d+|[a-zа-я])\b|[ivxlcdm]+|\d+(?:\.\d+)*|[A-ZА-Я])"
     r"\s*[.:)]?\s*$",
+    re.I,
+)
+_WORD_LABEL = re.compile(
+    r"^\s*(?:глава|часть|раздел|книга|лекция|chapter|part|section|book|lecture|§)\s*"
+    r"((?:[ivxlcdm]+|\d+)[a-zа-я]?)\s*[.:]?\s*$",
     re.I,
 )
 _PART = re.compile(r"^\s*(часть|раздел|книга|том|part|book)\s+([ivxlcdm]+|\d+|[а-яa-z]+)\b", re.I)
@@ -503,6 +512,10 @@ def title_variants(title: str) -> tuple[str, ...]:
         bare = norm(title[m.end() :])
         if bare and bare != t:
             out.append(bare)
+    # закладка «Section I.» / «Глава 3», а в тексте только номер «I.» / «3»
+    m = _WORD_LABEL.match(title)
+    if m and norm(m.group(1)) not in out:
+        out.append(norm(m.group(1)))
     for a in (norm(_strip_author(title)), norm(_AUTHOR_INITIALS.sub("", title, count=1))):
         if a and a not in out:
             out.append(a)
@@ -824,7 +837,9 @@ def typographic(ctx: Ctx, found: Found) -> None:
     по стилю (крупнее — выше)."""
     doc = ctx.doc
     body = ctx.body_size
-    groups = styled_groups(ctx)
+    # страницы печатного оглавления, которое не сошлось с текстом, — не заголовки: рубрики
+    # оглавления («CHAPTER I» капсом) иначе встают главами перед самими главами
+    groups = styled_groups(ctx, skip_pages=True)
     groups = _front_matter(groups, ctx)
     if not groups:
         return
@@ -883,15 +898,38 @@ def styled_groups(
     `skip_pages` — без страниц печатного оглавления."""
     doc = ctx.doc
     groups: list[list[Row]] = []
+    cont: set[int] = set()  # группы с продолжением со строчной
     for p in range(len(doc.pages)):
         if skip_pages and p in ctx.skip_pages:
             continue
         page = doc.pages[p]
         lines = [ln for ln in ctx.by_page.get(p, []) if ln.role == BODY and ln.id not in skip]
         rows = line_rows(lines)
+        scan = bool(page.ocr) or page.image_cover > 0.5
         prev: list[Row] | None = None
         for k, r in enumerate(rows):
-            if not _candidate(r, rows, k, page, ctx):
+            ok = _candidate(r, rows, k, page, ctx)
+            # вторая строка названия со строчной («О поземельных отношениях в» + «удельное
+            # время») — продолжение заголовка, если набрана так же и идёт вплотную; не на
+            # сканах: кегль и жирный чужого слоя распознавания ненадёжны
+            if (
+                not ok
+                and not scan
+                and prev is not None
+                and _style(prev[-1], ctx) == _style(r, ctx)
+                and r.lines[0].bbox[1] - prev[-1].lines[-1].bbox[3] < 0.8 * r.size
+                and _candidate(r, rows, k, page, ctx, cont=True)
+            ):
+                if len(prev) >= 4:  # пять строк выделенного текста — абзац, не заголовок
+                    groups.remove(prev)
+                    prev = None
+                    continue
+                prev.append(r)
+                cont.add(id(prev))
+                continue
+            if not ok:
+                if prev is not None and _wrapped(prev[-1], r, rows):
+                    groups.remove(prev)
                 prev = None
                 continue
             st = _style(r, ctx)
@@ -915,7 +953,41 @@ def styled_groups(
                 continue
             prev = [r]
             groups.append(prev)
+    # продолжение со строчной кончается запятой или переносом — дальше идёт текст: это
+    # строки выделенного абзаца, а не название
+    groups = [
+        g
+        for g in groups
+        if not (id(g) in cont and re.search(r"[,;\-–—(]$", g[-1].text.strip()))
+    ]
     return [g for g in groups if re.search(r"[^\W\d_]{2}", " ".join(r.text for r in g))]
+
+
+def _right_edge(r: Row, rows: list[Row]) -> float | None:
+    """Правый край колонки ряда: самый частый правый край рядов, что перекрывают его по
+    горизонтали (выключка по ширине), если таких рядов не меньше трёх."""
+    c = Counter(
+        round(o.x1) for o in rows if o is not r and min(o.x1, r.x1) - max(o.x0, r.x0) > 0
+    )
+    edge = c.most_common(1)
+    return float(edge[0][0]) if edge and edge[0][1] >= 3 else None
+
+
+def _wrapped(last: Row, nxt: Row, rows: list[Row]) -> bool:
+    """Выделенный ряд — первая строка абзаца, а не заголовок: он доходит до правого края
+    колонки, а следующая строка текста мельче, начинается там же (или с висячим отступом)
+    и идёт сразу под ним, без отбивки (запись каталога издательства, начало которой набрано
+    крупнее). Название статьи над авторами по центру — не такой случай."""
+    edge = _right_edge(last, rows)
+    gap = nxt.lines[0].bbox[1] - last.lines[-1].bbox[3]
+    return (
+        edge is not None
+        and last.x1 >= edge - 2
+        and last.x1 - last.x0 >= 0.6 * (edge - min(ln.bbox[0] for o in rows for ln in o.lines))
+        and last.x0 - 2 <= nxt.x0 <= last.x0 + 2 * last.size  # с края или висячий отступ
+        and gap < 0.4 * last.size
+        and nxt.size < last.size
+    )
 
 
 def _front_matter(groups: list[list[Row]], ctx: Ctx) -> list[list[Row]]:
@@ -969,7 +1041,30 @@ def number_depth(t: str) -> int:
     return num.count(".") + 1
 
 
-def _candidate(r: Row, rows: list[Row], k: int, page, ctx: Ctx) -> bool:
+def _formula_row(r: Row) -> bool:
+    """В ряду есть буквы шрифтом формул и нет ни одного слова из 3+ букв обычным шрифтом."""
+    spans = [sp for ln in r.lines for sp in ln.spans]
+    if not any(sp.math and re.search(r"[^\W\d_]", sp.text) for sp in spans):
+        return False
+    return not any(re.search(r"[^\W\d_]{3,}", sp.text) for sp in spans if not sp.math)
+
+
+def _big_share(r: Row, size: float) -> float:
+    """Доля букв ряда кеглем не меньше `size`. Крупное начало строки и дальше текст кеглем
+    основного («Greswell’s Fasti … 4 vols. 8vo. £2 10s.» в каталоге издательства) — абзац
+    с выделенным началом, а не заголовок; так же, как жирный — только вся строка жирная."""
+    big = tot = 0
+    for ln in r.lines:
+        for sp in ln.spans:
+            n = sum(c.isalpha() for c in sp.text)
+            tot += n
+            big += n if sp.size >= size - 0.05 else 0
+    return big / tot if tot else 1.0
+
+
+def _candidate(r: Row, rows: list[Row], k: int, page, ctx: Ctx, cont: bool = False) -> bool:
+    """Ряд — строка заголовка. `cont` — продолжение заголовка с прошлой строки: может
+    начинаться со строчной и кончаться запятой или дефисом."""
     t = r.text.strip()
     if not t or len(t) > 160:
         return False
@@ -977,15 +1072,18 @@ def _candidate(r: Row, rows: list[Row], k: int, page, ctx: Ctx) -> bool:
         return False  # мельче текста: подписи, ссылки, сноски — не заголовки
     if t.startswith("©") or re.search(r"\b(ISBN|УДК|ББК|DOI|ISSN)\b|https?://|www\.|@", t, re.I):
         return False
+    if _formula_row(r):
+        return False  # «CB < DB.», «∡CAD.» — выключная формула капсом, не заголовок
     # ряд из нескольких кусков с большими пробелами — авторы в строку, ячейки таблицы
     ls = sorted(r.lines, key=lambda ln: ln.bbox[0])
     for a, b in zip(ls, ls[1:], strict=False):
         if b.bbox[0] - a.bbox[2] > 2 * r.size and not is_label(a.text):
             return False
-    if not (r.size >= ctx.body_size + 0.8 or r.bold or (is_caps(t) and len(t) >= 4)):
+    bigger = r.size >= ctx.body_size + 0.8 and _big_share(r, ctx.body_size + 0.8) >= 0.75
+    if not (bigger or r.bold or (is_caps(t) and len(t) >= 4)):
         if not in_region(r.lines[0], page.layout, ("section-header", "title")):
             return False
-    if t[:1].islower() or re.search(r"[,;\-–—(]$", t):
+    if not cont and (t[:1].islower() or re.search(r"[,;\-–—(]$", t)):
         return False
     if in_region(
         r.lines[0],
@@ -1017,6 +1115,11 @@ def _candidate(r: Row, rows: list[Row], k: int, page, ctx: Ctx) -> bool:
 # --- поправки уровней над потоком -------------------------------------------------------
 
 
+# «Experiment II.», «Theorem 3», «Опыт 5» — метка из слова и номера: сразу за ней (без
+# текста между) заголовок с названием — один заголовок из двух строк
+_NUM_LABEL = re.compile(r"^\s*[A-ZА-ЯЁ][a-zа-яё]+\s+(?:[IVXLCDM]+|\d+)[a-z]?\s*[.:]?\s*$")
+
+
 def _unfinished(title: str) -> bool:
     t = title.rstrip()
     return (
@@ -1037,7 +1140,8 @@ def fix_levels(items: list, merge_title, typographic: bool = False) -> list:
        заголовок с названием — один заголовок из двух абзацев, уровень метки.
        При структуре по оформлению так же склеивается явно оборванная строка (незакрытая скобка,
        союз или перенос в конце), сразу за ней заголовок того же уровня
-       («2. (КЪ ГЛАВѢ» + «I). ПИСЬМО…»).
+       («2. (КЪ ГЛАВѢ» + «I). ПИСЬМО…») и метка из слова и номера («Experiment II.» +
+       «Electrification of a Conductor.»).
     2. Части без вложенных глав (закладки плоские, «Часть I» и «Глава 2» одного уровня) —
        главы до следующей части или приложений/библиографии уходят на уровень ниже.
     """
@@ -1055,6 +1159,13 @@ def fix_levels(items: list, merge_title, typographic: bool = False) -> list:
                     and it.level >= out[-1].level
                 )
                 or (typographic and it.level == out[-1].level and _unfinished(merge_title(out[-1])))
+                or (
+                    typographic
+                    and len(out[-1].title) == 1
+                    and it.level >= out[-1].level
+                    and _NUM_LABEL.match(merge_title(out[-1]))
+                    and not _NUM_LABEL.match(merge_title(it))
+                )
             )
         ):
             prev = out[-1]

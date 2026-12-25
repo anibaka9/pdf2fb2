@@ -254,6 +254,8 @@ seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "декоративная строка" },
   { book = "ru-matpros-37", pages = "*", record = "2026-12-23 проверка на holdout4", note = "автор статьи" },
   { book = "arxiv-1502.03167-batchnorm", pages = "1", record = "2026-12-24 проверка на holdout5", note = "ID arXiv" },
+  { book = "gut-26373-non-euclidean", pages = "4-9, 250-271", record = "2026-12-26 23g2", fixed = true, note = "рубрики несошедшегося печатного оглавления, записи каталога издательства (крупное начало строки), формулы капсом: 160 → 63 заголовка; рубрики каталога остались" },
+  { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-26 23g2", fixed = true, note = "строки абзацев во всю ширину, перенесённые на следующую: 52 → 35" },
 ]
 
 [[defect]]
@@ -289,8 +291,8 @@ caught = [{ by = "reviewer" }]
 measured = { recall = 0.5, own = 0.5, masked = 0, runs = 18, by = "S5 9/18", date = "2026-12-24", rev = "07d9150+" }
 judge = { status = "insufficient", note = "показ по карте мест (docs/reports/2026-12-24-placemap-check.md): мутации 3/4; точность не проверена; до исправления показа: мутации 4/4; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
-  { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "×3" },
-  { book = "syn-ru-margins-1", pages = "4", record = "2026-12-24 синтетика", note = "вторая строка названия главы — subtitle; «структура» ✅; так же в 8 из 16 синтетических книг" },
+  { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", fixed = true, note = "×3; 23g2" },
+  { book = "syn-ru-margins-1", pages = "4", record = "2026-12-24 синтетика", fixed = true, note = "вторая строка названия главы — subtitle; «структура» ✅; так же в 8 из 16 синтетических книг; 23g2: вторая строка со строчной — продолжение заголовка, S5 синтетики 41/62 → 50/62, остались сканы" },
 ]
 
 [[defect]]
@@ -323,7 +325,7 @@ weight = "minor"
 caught = [{ by = "self", check = "структура", note = "видит странные заголовки, а не их происхождение" }]
 judge = { status = "insufficient", note = "показ по карте мест (docs/reports/2026-12-24-placemap-check.md): утверждение 1/1; точность не проверена; до исправления показа: утверждение 1/1; точность не проверена", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
-  { book = "gut-7825-archimedes-method", pages = "1-17", record = "2026-12-24 справочный набор" },
+  { book = "gut-7825-archimedes-method", pages = "1-17", record = "2026-12-24 справочный набор", note = "23g2: «Section I.» находит строку «I.» (S8 1/4); «PG Boilerplate.», «Front Matter.», «Main Matter.» — закладки без текста на странице, остались" },
 ]
 
 [[defect]]

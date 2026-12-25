@@ -2,7 +2,9 @@
 `docs/reports/2026-12-24-visual-judge.md`; этап 20, шаг 6): модель смотрит на
 страницу PDF и на то же место готовой книги и называет беды из каталога дефектов.
 
-Инструмент лаборатории, не конвейера: в отчёт и обычный `convert` не входит.
+Инструмент лаборатории: все видимые классы, снимок места книги браузером. В отчёт `convert`
+входит судья конвейера (`pdf2fb2.stages.judge`, этап 23d) — только разрывы абзацев, без
+снимка книги; находка, картинка страницы и проверка ответа у них общие (оттуда).
 
 - **Пара картинок.** Страница PDF — PyMuPDF (серым, ~900 пикселей по ширине). Место книги —
   HTML из `reader.py`: ровно блоки книги, в которых есть текст страницы (карта мест,
@@ -33,14 +35,22 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from pdf2fb2.text import squash
+# общее с судьёй конвейера (этап 23d, `pdf2fb2.stages.judge`): находка, картинка страницы,
+# проверка ответа кодом
+from pdf2fb2.stages.judge import (  # noqa: F401 — часть интерфейса модуля
+    IN_BOOK,
+    MAX_FINDINGS,
+    PDF_WIDTH,
+    Finding,
+    pdf_page_texts,
+    render_pdf_page,
+    verify,
+)
 
 STAGE = "judge"
-PDF_WIDTH = 900  # пикселей по ширине страницы PDF
 BOOK_WIDTH = 860  # окно браузера: колонка текста reader.py — 42em × 18px ≈ 760 + поля
 MAX_BOOK_HEIGHT = 4000  # снимок книги длиннее обрезается (судья предупреждён)
 MAX_BLOCK_CHARS = 1500  # текста блока в запросе; длиннее — сокращается с «…»
-MAX_FINDINGS = 12
 
 # классы каталога, которые видны на паре «страница PDF — то же место книги». Не видны:
 # S3 (уровень — по всей книге), S4, N2 (концевые — в другом месте книги), M1, F6
@@ -92,23 +102,10 @@ PROMPT = """{order}
 Не больше {max_findings} находок; одна находка на одно место. Если дефектов нет —
 {{"defects": []}}."""
 
-# классы «в книге лишнее»: цитата обязана быть из книги — если она находится только в PDF,
-# находка противоречит сама себе (колонтитул PDF, которого в книге нет)
-IN_BOOK = {"T2", "T5"}
-
 ORDER = {
     "pdf-first": "Картинка 1 — страница PDF (оригинал). Картинка 2 — то же место в книге.",
     "book-first": "Картинка 1 — место в книге. Картинка 2 — страница PDF (оригинал).",
 }
-
-
-@dataclass
-class Finding:
-    cls: str
-    where: str
-    note: str
-    block: str = ""
-    found_in: str = ""  # где нашлась цитата: book, pdf, "" (цитаты нет)
 
 
 @dataclass
@@ -148,24 +145,6 @@ class Verdict:
 
 
 # --- картинки ---------------------------------------------------------------------------
-
-
-def render_pdf_page(pdf: Path, page: int, width: int = PDF_WIDTH) -> bytes:
-    """Страница PDF (с единицы) картинкой PNG серым, `width` пикселей по ширине."""
-    import pymupdf
-
-    with pymupdf.open(pdf) as d:
-        pg = d[page - 1]
-        dpi = int(max(40, min(200, width * 72 / max(pg.rect.width, 1))))
-        return pg.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).tobytes("png")
-
-
-def pdf_page_texts(pdf: Path) -> list[str]:
-    """Текстовый слой страниц PDF — для проверки цитат."""
-    import pymupdf
-
-    with pymupdf.open(pdf) as d:
-        return [p.get_text() for p in d]
 
 
 # JS: вырезать из страницы reader.py место — блоки `data-s` от lo до hi (`placemap`),
@@ -522,54 +501,6 @@ def build_prompt(pair: Pair, classes: list[tuple[str, str, str]], order: str) ->
         blocks="\n".join(pair.blocks) or "(пусто)",
         max_findings=MAX_FINDINGS,
     )
-
-
-def verify(
-    raw: object, classes: set[str], book_text: str, pdf_text: str
-) -> tuple[list[Finding], list[str]]:
-    """Находки модели → проверенные; непроверяемые — с причиной."""
-    if isinstance(raw, list):  # голый список вместо {"defects": [...]} — тоже ответ
-        raw = {"defects": raw}
-    if not isinstance(raw, dict) or not isinstance(raw.get("defects"), list):
-        return [], ["ответ не по схеме: нет списка defects"]
-    book_sq, pdf_sq = squash(book_text), squash(pdf_text)
-    out: list[Finding] = []
-    dropped: list[str] = []
-    seen: set[tuple[str, str]] = set()
-    for x in raw["defects"][: MAX_FINDINGS * 2]:
-        if not isinstance(x, dict):
-            dropped.append("находка не объект")
-            continue
-        cls = str(x.get("class") or "").strip().upper().split(":")[0].split()[0:1]
-        cls = cls[0] if cls else ""
-        where = " ".join(str(x.get("where") or "").split())
-        note = " ".join(str(x.get("note") or "").split())
-        block = str(x.get("block") or "").strip()
-        block = "" if block.lower() in ("null", "none") else block
-        if cls not in classes:
-            dropped.append(f"класс не из списка: {x.get('class')!r}")
-            continue
-        found = ""
-        if where:
-            # цитата из нескольких кусков («A … B», «A | B»): каждый ищется отдельно
-            frags = [q for f in re.split(r"\s*(?:\||…|\.\.\.)\s*", where) if len(q := squash(f))]
-            frags = [f for f in frags if len(f) >= 4] or frags
-            if frags and all(f in book_sq for f in frags):
-                found = "book"
-            elif frags and all(f in pdf_sq for f in frags):
-                found = "pdf"
-            elif frags:
-                dropped.append(f"{cls}: цитаты нет ни в книге, ни в PDF «{where[:60]}»")
-                continue
-        if cls in IN_BOOK and found == "pdf":
-            dropped.append(f"{cls}: лишнее в книге, а цитата только в PDF «{where[:60]}»")
-            continue
-        key = (cls, block or squash(where)[:30])
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(Finding(cls, where, note, block, found))
-    return out[:MAX_FINDINGS], dropped
 
 
 def judge_pair(

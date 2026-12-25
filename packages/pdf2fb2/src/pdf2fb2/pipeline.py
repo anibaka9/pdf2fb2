@@ -222,6 +222,23 @@ def _repair(job: Job, doc: Doc, book, pdf: Path, client, built, notes, stage):
     return res
 
 
+def _judge(job: Job, doc: Doc, book, pdf: Path, client, pages: int | None, stage):
+    """Этап 23d: судья по выборке страниц — строка «разрывы абзацев на N стр. из M» в шапке
+    отчёта (решение 0064). Без моделей или с `pages=0` — пропуск; книгу не меняет."""
+    from pdf2fb2.stages import judge
+
+    if client is None:
+        return judge.Result(skipped="без моделей")
+    if pages is None:
+        pages = judge.settings(client)[0]
+    if pages <= 0:
+        return judge.Result(skipped="выключен")
+    stage("судья")
+    res = judge.judge_book(doc, book, pdf, client, pages=pages)
+    res.save(job.path("judge", "judge.json"))
+    return res
+
+
 def _worse(before: checks.Report, after: checks.Report) -> str:
     """Чем проверки полноты после переделки хуже, чем до; пусто — не хуже."""
     rank = {checks.OK: 0, checks.WARN: 1, checks.FAIL: 2}
@@ -307,10 +324,12 @@ def convert(
     llm: bool = True,
     progress: Progress | None = None,
     pages: Path | None = None,
+    judge_pages: int | None = None,
 ) -> checks.Report:
     """PDF -> FB2 + отчёт проверок (`<output>.report.md` рядом и в папке задания).
     `progress` получает этап и счёт по страницам или вызовам модели; `pages` — куда записать
-    карту «элемент FB2 → места в PDF» для просмотра книги рядом с PDF (`pdfview`)."""
+    карту «элемент FB2 → места в PDF» для просмотра книги рядом с PDF (`pdfview`);
+    `judge_pages` — страниц выборки судьи (None — из конфига, 0 — без судьи)."""
 
     def stage(name: str):
         if progress is None:
@@ -392,6 +411,9 @@ def convert(
         fix.save(job.path("repair", "repair.json"))
     report.add(fix.check())
     report.add(rv_check, rv_lines)
+    jr = _judge(job, doc, book, pdf, client, judge_pages, stage)
+    report.add(jr.check())
+    report.judge = jr.line()
     report.save(job.path("report", "report.json"))
     output.with_suffix(".report.md").write_text(report.markdown(), encoding="utf-8")
     return report

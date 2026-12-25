@@ -225,7 +225,8 @@ def run_book(pdf: Path, work: Path, llm: bool, samples: Path, force: bool = Fals
     t0 = time.monotonic()
     row: dict = {"name": pdf.stem, "pdf": str(pdf), "job": job.dir.name}
     try:
-        convert(pdf, out, work_root=work, force=force, llm=llm)
+        # судья отчёта (этап 23d) — платный и для живых книг; у лаборатории свой судья
+        convert(pdf, out, work_root=work, force=force, llm=llm, judge_pages=0)
     except Exception as e:  # noqa: BLE001 — книга упала, набор идёт дальше
         row.update(status="error", error=f"{type(e).__name__}: {e}")
         row["seconds"] = round(time.monotonic() - t0, 1)

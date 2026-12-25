@@ -33,7 +33,7 @@ def defect_rows() -> list[str]:
 def check_lines() -> list[str]:
     """Строки docs/reference/checks.md из checks.EXPLAIN и checks.NOT_CHECKED."""
     out = [f"- **{name}** — {text}" for name, text in checks.EXPLAIN.items()]
-    return out + [f"- {x}" for x in checks.NOT_CHECKED]
+    return out + [f"- {x}" for x in checks.NOT_CHECKED] + [checks.JUDGE_NOTE, checks.REVIEW_NOTE]
 
 
 def stage_rows() -> list[str]:

@@ -58,6 +58,8 @@ class JobInfo:
     finished: str = ""
     seconds: float = 0.0
     report: str = ""  # ok / warn / fail
+    # судья (этап 23d): «2/8» — страниц с разрывами абзацев из судимых; "" — не смотрел
+    judge: str = ""
     title: str = ""
     authors: str = ""
     error: str = ""
@@ -305,6 +307,7 @@ class Worker(threading.Thread):
             )
             title, authors = read_meta(out)
             fields = {"report": report.status, "title": title, "authors": authors}
+            fields["judge"] = judge_short(report)
             fields["status"] = "done"
         except Exception as e:  # noqa: BLE001 — задание падает, сервис живёт
             fields = {"status": "failed", "error": f"{type(e).__name__}: {e}"}
@@ -331,6 +334,14 @@ STATUS = {"queued": "в очереди", "running": "идёт…", "done": "го
 REPORT = {"ok": "✅", "warn": "⚠️", "fail": "❌"}
 
 
+def judge_short(report) -> str:
+    """«2/8» для списка книг: страниц, где судья видит разрывы абзацев, из судимых."""
+    c = next((c for c in getattr(report, "checks", []) if c.name == "судья"), None)
+    if c is None or not c.numbers.get("judged"):
+        return ""
+    return f"{c.numbers.get('broken', 0)}/{c.numbers['judged']}"
+
+
 def _row(j: JobInfo, has_book: bool = False) -> str:
     e = html.escape
     name = e(j.title or j.name)
@@ -348,6 +359,13 @@ def _row(j: JobInfo, has_book: bool = False) -> str:
         )
     if j.status == "done":
         status = f"{REPORT.get(j.report, '')} {status} <span class=muted>{j.seconds:.0f} с</span>"
+        if j.judge:
+            n, m = j.judge.split("/", 1)
+            status += (
+                f'<br><span class=muted title="судья: страниц с разрывами абзацев из'
+                f' проверенных — мнение модели, см. отчёт">судья: разрывы на {e(n)} стр.'
+                f" из {e(m)}</span>"
+            )
         if j.before and j.before != j.report:
             status += f" <span class=muted>(было {REPORT.get(j.before, j.before)})</span>"
     elif j.status == "failed":

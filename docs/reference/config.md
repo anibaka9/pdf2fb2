@@ -1,11 +1,11 @@
 # Конфиг
 
-*Собрано 2026-12-25 (этап 24k) из `packages/pdf2fb2/src/pdf2fb2/llm/config.toml`, `packages/pdf2fb2/src/pdf2fb2/llm/client.py`, `docker/config.toml` и `Dockerfile`; правится вместе с ними. Таблицу этапов с пакетным конфигом сверяет `tests/test_docs.py`.*
+Конфиг моделей: API, бюджет, модель на этап. Источник — `packages/pdf2fb2/src/pdf2fb2/llm/config.toml` и `llm/client.py`, для сервиса — `docker/config.toml` и `Dockerfile`; правится вместе с ними, таблицу этапов с пакетным конфигом сверяет `tests/test_docs.py`.
 
 ## Где лежит
 
 - **Пакетный** — `packages/pdf2fb2/src/pdf2fb2/llm/config.toml`: значения по умолчанию.
-- **Свой** — `~/.config/pdf2fb2/config.toml` или путь из `$PDF2FB2_CONFIG`: читается поверх пакетного, таблица в таблицу (`llm.load_config`), так что достаточно указать то, что меняется.
+- **Свой** — `~/.config/pdf2fb2/config.toml` или путь из `$PDF2FB2_CONFIG`: читается поверх пакетного, таблица в таблицу (`llm.client.load_config`), так что достаточно указать то, что меняется.
 - **В сервисе** — `docker/config.toml`: образ кладёт его в `/app/config.toml` и ставит `PDF2FB2_CONFIG` на него. Меняет пути под контейнер (ключ `/secrets/opencode.key`, журнал `/data/spend.jsonl`, кэш `/data/cache/llm`) и потолок трат сервиса `budget_usd = 5.0`.
 
 ## `[api]`
@@ -22,7 +22,7 @@
 
 ## `[stages.<этап>]`
 
-Модель и параметры — на этап. Ключи (`llm.Client.chat`; параметры вызова могут переопределить их):
+Модель и параметры — на этап. Ключи (`llm.client.Client.chat`; параметры вызова могут переопределить их):
 
 | ключ | если не задан | что значит |
 |---|---|---|

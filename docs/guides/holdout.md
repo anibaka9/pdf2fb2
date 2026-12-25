@@ -1,5 +1,25 @@
 # Отложенный набор (holdout)
 
-*Перенесено дословно из `README.md`, раздел «Разработка» (2026-12-25, этап 24k). Какие наборы уже «засвечены» — [`docs/reference/datasets.md`](../reference/datasets.md).*
+Невиденный набор — для итоговой проверки, что правки не подогнаны под рабочие книги (CLAUDE.md, «Правки проверяются на невиденных книгах»). **Книги не открываются**: смотреть можно только сводку цифрами. Какие наборы уже засвечены — [`datasets.md`](../reference/datasets.md); как собран holdout6 и что он показал — [отчёт](../reports/2026-12-24-holdout6.md).
 
-**Отложенный набор** ([`docs/reports/2026-12-24-holdout6.md`](../reports/2026-12-24-holdout6.md); не читается — только сводка): `~/books/holdout6/` (24 PDF, `manifest.json`; собран `pdf2fb2_lab/holdout_pool.py`); `uv run pdf2fb2-lab holdout ~/books/holdout6 [--gold] [--judge-pages 6] [--judge-usd 0.7]` (тяжёлое — под `systemd-run --user --scope -p MemoryMax=6G`) прогоняет конвейер, эталон и судью и печатает только цифры по срезам и семьям классов, с разницей от прошлой сводки; сырое — `~/books/bench-runs/holdout6/*.raw.json`, не открывать.
+Сейчас это `~/books/holdout6/`: 24 PDF, случайная выборка по срезам, `manifest.json`.
+
+```sh
+systemd-run --user --scope -p MemoryMax=6G uv run pdf2fb2-lab holdout ~/books/holdout6 [--gold] [--judge-pages 6]
+```
+
+Команда прогоняет конвейер, эталон (`--gold` — сначала собрать эталоны из исходников) и судью (по умолчанию 6 страниц на книгу, потолок $0.8 на прогон — `--judge-usd`) и печатает только цифры по срезам и семьям классов, с разницей от прошлой сводки. Тяжёлое — поэтому под `systemd-run` с потолком памяти. Сырое — `~/books/bench-runs/holdout6/*.raw.json`, **не открывать**; пересчитать сводку из него — `--resummarize`. Параметры — [`cli.md`](../reference/cli.md#holdout).
+
+Книгу, которую всё-таки пришлось открыть, переводят в рабочий набор с записью новым ADR ([`workflow.md`](../process/workflow.md)).
+
+## Новый набор
+
+Собирает `pdf2fb2_lab.holdout_pool` — качает кандидатов из открытых источников, размечает срезами и выбирает случайно; текст книг не печатает. Скачанное — недоверенные данные, поэтому запуск с `-I`:
+
+```sh
+uv run python -I -m pdf2fb2_lab.holdout_pool gutenberg 16        # пул кандидатов (и arxiv, wikisource, ia…)
+uv run python -I -m pdf2fb2_lab.holdout_pool select gutenberg    # выбор по квоте
+uv run python -I -m pdf2fb2_lab.holdout_pool manifest            # manifest.json набора
+```
+
+Папка набора и зерно выбора — константы `ROOT` и `SEED` модуля (сейчас — holdout6). Следующий набор — `holdout7`, с новой папкой и новым зерном, когда понадобится итоговая проверка (после первых доработок этапа 23).

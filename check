@@ -76,7 +76,8 @@ trap 'rm -f "$log"' EXIT
 
 step() {  # step <имя> <команда...>
     local name=$1; shift
-    echo "==> $name: $*"
+    local cmd; cmd=$(printf '%q ' "$@"); cmd=${cmd% }   # пустой аргумент виден как ''
+    echo "==> $name: $cmd"
     local t0=$SECONDS rc
     "$@" 2>&1 | tee "$log"
     rc=${PIPESTATUS[0]}
@@ -94,7 +95,7 @@ step() {  # step <имя> <команда...>
         bad=$(grep -E '\.+Failed$' "$log" | sed -E 's/\.+Failed$//' | paste -sd, -)
         [ -n "$bad" ] && detail="$detail; упали: $bad"
     fi
-    summary+=("| $name | \`$*\` | $mark | ${dt} с | $detail |")
+    summary+=("| $name | \`$cmd\` | $mark | ${dt} с | $detail |")
 }
 
 [ "$run_lint" = 1 ] && step lint "${LINT[@]}"

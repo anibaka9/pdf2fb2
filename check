@@ -11,8 +11,10 @@
 #   tests  — изменились только docs/** и *.md → без тестов;
 #            код, тесты, pyproject.toml, uv.lock или что-то ещё → быстрые тесты ($PYTEST_FAST);
 #            --full → все тесты ($PYTEST_FULL).
-# Быстрые тесты — `uv run pytest` с опциями по умолчанию из pyproject.toml (addopts: там
-# этап 24b исключит медленные маркеры); все — `uv run pytest -m ""` (снимает отбор по маркерам).
+# Быстрые тесты — `uv run pytest` с опциями по умолчанию из pyproject.toml (addopts: без
+# маркеров slow и layout); все — `uv run pytest -m ""` (снимает отбор по маркерам). Число
+# процессов pytest-xdist — по замеру этапа 24b (решение 0056): быстрые — 4 (12 → 5 с), все — 2
+# (28 → 22 с; 4 и 8 не быстрее: модель разметки сама берёт все ядра, а кэш у процесса свой).
 # Изменения — коммиты ветки после общего предка с базой плюс незакоммиченные и новые файлы.
 # В конце печатается итог в Markdown — для описания PR. Код возврата ≠ 0, если что-то упало.
 set -uo pipefail
@@ -30,8 +32,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-PYTEST_FAST=(uv run --frozen pytest)
-PYTEST_FULL=(uv run --frozen pytest -m "")
+PYTEST_FAST=(uv run --frozen pytest -n 4)
+PYTEST_FULL=(uv run --frozen pytest -m "" -n 2)
 LINT=(uv run --frozen pre-commit run --all-files)
 
 # --- что изменилось ---------------------------------------------------------

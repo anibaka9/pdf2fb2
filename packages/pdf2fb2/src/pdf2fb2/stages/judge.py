@@ -188,16 +188,16 @@ def verify(
 def page_blocks(book: Book) -> dict[int, list[tuple[str, str]]]:
     """Страница PDF (с единицы) → блоки книги с неё: (вид, текст с пометками). Блок с
     нескольких страниц входит в каждую; пометка — с какой стороны он продолжается."""
-    from pdf2fb2.stages.review import _pages0, _show, book_items
+    from pdf2fb2.stages.review import book_items, item_pages0, show_item
 
     out: dict[int, list[tuple[str, str]]] = {}
     for it in book_items(book):
-        pages = sorted(_pages0(it.sources))
+        pages = sorted(item_pages0(it.sources))
         if not pages or not it.text.strip():
             continue
         lo, hi = pages[0], pages[-1]
         for p0 in pages:
-            t = _show(it)
+            t = show_item(it)
             if len(t) > MAX_BLOCK_CHARS:
                 # кусок этой страницы у длинного абзаца: начатый раньше — его конец
                 tail = lo < p0 and hi == p0

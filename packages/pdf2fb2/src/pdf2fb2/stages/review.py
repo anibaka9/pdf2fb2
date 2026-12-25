@@ -222,7 +222,7 @@ def _page0(sources: list[str]) -> int | None:
     return None
 
 
-def _pages0(sources: list[str]) -> set[int]:
+def item_pages0(sources: list[str]) -> set[int]:
     return {int(m.group(1)) for s in sources if (m := _SRC.match(s))}
 
 
@@ -275,7 +275,7 @@ def book_items(book: Book) -> list[Item]:
     return out
 
 
-def _show(it: Item) -> str:
+def show_item(it: Item) -> str:
     match it.kind:
         case "title":
             return "#" * min(it.depth, 4) + " " + it.text
@@ -328,7 +328,7 @@ def _parts(book: Book) -> list[Part]:
                 if not sub:
                     head += t
                 for i in its:
-                    pages += sorted(_pages0(i.sources))
+                    pages += sorted(item_pages0(i.sources))
         if part is not None:
             part.text = " ".join(texts)
             part.head = " ".join(head)
@@ -561,7 +561,7 @@ def page_text(items_by_page: dict[int, list[Item]], page0: int) -> str:
     out: list[str] = []
     n = 0
     for it in items_by_page.get(page0, []):
-        t = _show(it)
+        t = show_item(it)
         if len(t) > 400:
             t = t[:300] + " … " + t[-80:]
         out.append(t)
@@ -603,7 +603,7 @@ def build_prompt(
         checks_txt += [f"  - {d[:120]}" for d in c.details[:4]]
     by_page: dict[int, list[Item]] = defaultdict(list)
     for it in book_items(book):
-        for p in _pages0(it.sources):
+        for p in item_pages0(it.sources):
             by_page[p].append(it)
     smp = []
     for i, s in enumerate(samples):

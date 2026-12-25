@@ -176,7 +176,7 @@ def test_pipeline_stage(built, book_pdf, tmp_path):
     job = pipeline.Job(book_pdf, tmp_path / "work")
     seen = []
     c = FakeClient(lambda p: {"defects": []})
-    res = pipeline._judge(job, doc, book, book_pdf, c, None, seen.append)
+    pipeline._judge(job, doc, book, book_pdf, c, None, seen.append)
     assert seen == ["судья"] and len(c.calls) == 4  # страниц — из конфига этапа
     assert job.path("judge", "judge.json").exists()
     off = pipeline._judge(job, doc, book, book_pdf, c, 0, seen.append)

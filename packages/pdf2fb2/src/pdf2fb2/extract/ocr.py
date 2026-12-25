@@ -7,10 +7,12 @@
 - **VLM** (qwen через Zen, ~$0.0007/стр.) — точный текст строка в строку, но без координат и
   без гарантии, что ничего не пропущено и не выдумано.
 
-Строки сопоставляются по порядку и похожести (выравнивание как в diff): строка tesseract
-получает текст VLM, а доля сопоставленных строк — проверка обоих. Строка, которую увидел только
-tesseract, остаётся с его текстом (VLM пропустил); строка только VLM встаёт между соседями
-(tesseract пропустил). Дальше страница идёт по обычному конвейеру, как с текстовым слоем.
+Строки сопоставляются строка к строке по похожести букв — по порядку, потом вне порядка
+(поле, колонтитул, колонки tesseract и VLM читают по-разному), остаток — по словам (`merge_lines`):
+строка tesseract получает текст VLM, а доля подтверждённых слов — проверка обоих. Строка,
+которую увидел только tesseract, остаётся с его текстом (VLM пропустил); текст строки только VLM
+дописывается к соседней (tesseract пропустил). Дальше страница идёт по обычному конвейеру, как
+с текстовым слоем.
 
 Какие страницы распознавать: скан без слоя (в слое меньше 30 букв — знаки препинания и
 цифры не в счёт: бывает слой, где кириллица потеряна в однобайтовой кодировке и остались
@@ -34,7 +36,7 @@ from pathlib import Path
 import pymupdf
 
 from pdf2fb2.extract.textlayer import analyze
-from pdf2fb2.llm.client import BudgetExceeded, Client, LLMError
+from pdf2fb2.llm.client import BudgetExceeded, Client, LLMError, NotCached
 from pdf2fb2.model.ir import BODY, Doc, Line, Span, Tick
 
 DPI_TESS = 300
@@ -50,6 +52,18 @@ PROMPT = """Перепиши текст страницы дословно, ст�
 двух колонок не соединяй.
 Ничего не пропускай, не исправляй и не добавляй. Сохраняй орфографию оригинала, в том числе
 дореформенную (ѣ, і, ъ, ѳ). Колонтитул и номер страницы тоже перепиши. Без Markdown и пояснений."""
+# прежние промпты: их ответы лежат в кэше моделей, по ним сведение строк пересобирается без
+# нового распознавания (`cache_only`). До 23c — без строки о колонках
+PROMPTS_BEFORE = (
+    """Перепиши текст страницы дословно, строка в строку: каждая напечатанная строка —
+отдельной строкой ответа, в том же порядке, с переносами слов как в оригинале (дефис в конце
+строки).
+Ничего не пропускай, не исправляй и не добавляй. Сохраняй орфографию оригинала, в том числе
+дореформенную (ѣ, і, ъ, ѳ). Колонтитул и номер страницы тоже перепиши. Без Markdown и пояснений.""",
+)
+# версия сведения строк tesseract и VLM — в имени кэша распознавания. Кэш прежней версии
+# пересобирается из ответов VLM в кэше моделей, без оплаты (`Job.ocr`)
+MERGE_VERSION = 2
 
 
 @dataclass
@@ -312,29 +326,184 @@ def _fill_runs(owner: list[int | None], counts: list[int]) -> None:
         j = k
 
 
+# сходство строк tesseract и VLM (по буквам, после нормализации), выше которого строки
+# считаются одной напечатанной строкой. Плохой tesseract (дореформенный текст, подтверждено
+# слов меньше половины) по буквам всё равно похож на VLM на 0.6–0.9, разные строки — ниже 0.4
+LINE_SIM = 0.5
+# то же для строк не по порядку (поле, колонтитул, колонка, прочитанные в другом порядке)
+LINE_SIM_MOVED = 0.65
+# длины строк пары различаются не больше чем во столько раз: иначе строка VLM — склейка
+# нескольких строк, и её слова раскладываются по словам
+LINE_LEN = 1.5
+
+
+def _similar(a: str, b: str, floor: float) -> float | None:
+    """Сходство строк по буквам, если не ниже `floor` и длины сравнимы."""
+    if not a or not b or max(len(a), len(b)) > LINE_LEN * min(len(a), len(b)):
+        return None
+    sm = SequenceMatcher(None, a, b, autojunk=False)
+    if sm.real_quick_ratio() < floor or sm.quick_ratio() < floor:
+        return None
+    r = sm.ratio()
+    return r if r >= floor else None
+
+
+def _line_key(s: str) -> str:
+    return "".join(_key(w) for w in _words(s))
+
+
+def _align_lines(tk: list[str], vk: list[str]) -> list[tuple[int, int]]:
+    """Пары (строка tesseract, строка VLM) по порядку: динамика, сумма сходства пар не ниже
+    LINE_SIM — наибольшая. Строки, прочитанные в другом порядке, сюда не попадают."""
+    n, m = len(tk), len(vk)
+    sim: dict[tuple[int, int], float] = {}
+    for i, a in enumerate(tk):
+        for j, b in enumerate(vk):
+            if (r := _similar(a, b, LINE_SIM)) is not None:
+                sim[i, j] = r
+    best = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            v = max(best[i + 1][j], best[i][j + 1])
+            r = sim.get((i, j))
+            if r is not None:
+                v = max(v, r + best[i + 1][j + 1])
+            best[i][j] = v
+    pairs, i, j = [], 0, 0
+    while i < n and j < m:
+        r = sim.get((i, j))
+        if r is not None and best[i][j] == r + best[i + 1][j + 1]:
+            pairs.append((i, j))
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    return pairs
+
+
+def _moved_lines(
+    tk: list[str], vk: list[str], pairs: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Строки вне порядка: несопоставленная строка VLM — с самой похожей несопоставленной
+    строкой tesseract, если сходство не ниже LINE_SIM_MOVED (жадно, от самых похожих)."""
+    ti = {i for i, _ in pairs}
+    vj = {j for _, j in pairs}
+    cand = []
+    for i, a in enumerate(tk):
+        if i in ti:
+            continue
+        for j, b in enumerate(vk):
+            if j not in vj and (r := _similar(a, b, LINE_SIM_MOVED)) is not None:
+                cand.append((r, i, j))
+    out = []
+    for _, i, j in sorted(cand, reverse=True):
+        if i not in ti and j not in vj:
+            out.append((i, j))
+            ti.add(i)
+            vj.add(j)
+    return out
+
+
+def _merge_words(idx: list[int], tess: list[TLine], vw: list[str], texts: list[list[str]]) -> int:
+    """Слова VLM `vw` — по строкам tesseract `idx` (по порядку): общие слова находит diff,
+    каждое слово VLM уходит в строку своего сопоставленного соседа слева (или справа — в
+    начале). Вернуть число сопоставленных слов."""
+    tw = [(k, w) for k, i in enumerate(idx) for w in _words(tess[i].text)]
+    a = [_key(w) or w for _, w in tw]
+    b = [_key(w) or w for w in vw]
+    owner: list[int | None] = [None] * len(vw)
+    matched = 0
+    for blk in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        for k in range(blk.size):
+            owner[blk.b + k] = tw[blk.a + k][0]
+            matched += 1
+    _fill_runs(owner, [len(_words(tess[i].text)) for i in idx])
+    for w, o in zip(vw, owner, strict=True):
+        texts[idx[o]].append(w)  # type: ignore[index]
+    return matched
+
+
+def _split_rows(tess: list[TLine], texts: list[list[str]]) -> list[tuple[int, int, bool]]:
+    """VLM прочёл поперёк строки: помету на полях (или соседнюю колонку) и строку текста —
+    одной строкой. Тогда строка tesseract на полях осталась без слов VLM, а её слова — в
+    начале (поле слева) или в конце (справа) строки на той же высоте. Переносим их; вернуть
+    (строка на полях, строка текста, поле слева) — помета встаёт в порядке чтения рядом."""
+    moves: list[tuple[int, int, bool]] = []
+    for k, t in enumerate(tess):
+        tk = _line_key(t.text)
+        if texts[k] or sum(c.isalpha() for c in tk) < 3:
+            continue  # метка страницы «[41]» на полях — не помета, её место решает сборка
+        n = len(_words(t.text))
+        best: tuple[float, int, int, bool] | None = None
+        for i, o in enumerate(tess):
+            if i == k or len(texts[i]) <= n:
+                continue
+            top, bottom = max(t.bbox[1], o.bbox[1]), min(t.bbox[3], o.bbox[3])
+            if bottom - top < 0.5 * min(t.bbox[3] - t.bbox[1], o.bbox[3] - o.bbox[1]):
+                continue
+            left = t.bbox[2] <= o.bbox[0] + 2
+            if not left and t.bbox[0] < o.bbox[2] - 2:
+                continue  # не сбоку
+            for m in range(max(1, n - 1), min(n + 1, len(texts[i]) - 1) + 1):
+                part = texts[i][:m] if left else texts[i][-m:]
+                r = _similar(tk, "".join(_key(w) for w in part), LINE_SIM)
+                if r is not None and (best is None or r > best[0]):
+                    best = (r, i, m, left)
+        if best is not None:
+            _, i, m, left = best
+            if left:
+                texts[k], texts[i] = texts[i][:m], texts[i][m:]
+            else:
+                texts[k], texts[i] = texts[i][-m:], texts[i][:-m]
+            moves.append((k, i, left))
+    return moves
+
+
 def merge_lines(pno: int, tess: list[TLine], vlm: list[str] | None) -> tuple[list[Line], dict]:
     """Строки IR страницы: координаты и разбиение на строки — tesseract, текст — VLM.
 
-    Сопоставление по словам (VLM может склеить строки в абзацы, хоть его и просили строка в
-    строку): общие слова (после нормализации) находит diff, каждое слово VLM уходит в строку
-    своего сопоставленного соседа слева (или справа — в начале). Строка без слов VLM остаётся
+    Сначала строка к строке (VLM переписывает строку в строку): пары похожих по буквам строк
+    по порядку, потом похожие строки не по порядку — пометы на полях, колонтитул, колонки
+    tesseract и VLM читают в разном порядке. Строка tesseract из пары получает строку VLM
+    целиком. Остаток между парами — по словам (VLM мог склеить строки в абзац): общие слова
+    находит diff, слово VLM уходит в строку сопоставленного соседа. Строка VLM без пары и без
+    строк tesseract рядом дописывается к предыдущей строке пары. Строка без слов VLM остаётся
     с текстом tesseract."""
-    st = {"words": 0, "matched": 0, "tess_only": 0}
-    tw: list[tuple[int, str]] = [(i, w) for i, t in enumerate(tess) for w in _words(t.text)]
-    st["words"] = len(tw)
+    st = {"words": sum(len(_words(t.text)) for t in tess), "matched": 0, "tess_only": 0}
     texts: list[list[str]] = [[] for _ in tess]
     if vlm is not None and tess:
-        vw = [w for v in vlm for w in _words(v)]
-        a = [_key(w) or w for _, w in tw]
-        b = [_key(w) or w for w in vw]
-        owner: list[int | None] = [None] * len(vw)
-        for blk in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
-            for k in range(blk.size):
-                owner[blk.b + k] = tw[blk.a + k][0]
-                st["matched"] += 1
-        _fill_runs(owner, [len(_words(t.text)) for t in tess])
-        for w, o in zip(vw, owner, strict=True):
-            texts[o].append(w)  # type: ignore[index]
+        vl = [v for v in vlm if v.strip()]
+        tk = [_line_key(t.text) for t in tess]
+        vk = [_line_key(v) for v in vl]
+        pairs = _align_lines(tk, vk)
+        moved = _moved_lines(tk, vk, pairs)
+        for i, j in pairs + moved:
+            texts[i] = _words(vl[j])
+            a = [_key(w) or w for w in _words(tess[i].text)]
+            b = [_key(w) or w for w in texts[i]]
+            st["matched"] += sum(
+                x.size for x in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
+            )
+        used_t = {i for i, _ in pairs + moved}
+        used_v = {j for _, j in pairs + moved}
+        bounds = [(-1, -1), *pairs, (len(tess), len(vl))]
+        for (i0, j0), (i1, j1) in zip(bounds, bounds[1:], strict=False):
+            idx = [i for i in range(i0 + 1, i1) if i not in used_t]
+            vw = [w for j in range(j0 + 1, j1) if j not in used_v for w in _words(vl[j])]
+            if not vw:
+                continue
+            if idx:
+                st["matched"] += _merge_words(idx, tess, vw, texts)
+            elif i0 >= 0:
+                texts[i0] += vw  # строка, которую tesseract не увидел, — к соседу сверху
+            else:
+                texts[i1][:0] = vw
+        order = list(range(len(tess)))
+        for k, i, left in _split_rows(tess, texts):
+            order.remove(k)
+            order.insert(order.index(i) + (0 if left else 1), k)
+        tess, texts = [tess[i] for i in order], [texts[i] for i in order]
     out: list[Line] = []
     h = statistics.median([t.bbox[3] - t.bbox[1] for t in tess] or [12.0])
     for i, t in enumerate(tess):
@@ -355,10 +524,26 @@ def merge_lines(pno: int, tess: list[TLine], vlm: list[str] | None) -> tuple[lis
 # --- страница и документ ----------------------------------------------------------------
 
 
-def _vlm(png: bytes, client: Client) -> tuple[list[str] | None, float, str | None]:
+def _vlm(
+    png: bytes, client: Client, cache_only: bool = False
+) -> tuple[list[str] | None, float, str | None]:
+    """Строки VLM, цена, ошибка. `cache_only` — только ответ из кэша моделей, на нынешний
+    промпт или на прежний (`PROMPTS_BEFORE`); нет — ошибка `NotCached`."""
     try:
-        r = client.chat("ocr", PROMPT, images=[png])
+        if not cache_only:
+            r = client.chat("ocr", PROMPT, images=[png])
+        else:
+            for prompt in (PROMPT, *PROMPTS_BEFORE):
+                try:
+                    r = client.chat("ocr", prompt, images=[png], cache_only=True)
+                    break
+                except NotCached:
+                    continue
+            else:
+                raise NotCached("ответа VLM нет в кэше")
     except BudgetExceeded:
+        raise
+    except NotCached:
         raise
     except LLMError as e:
         return None, 0.0, str(e)
@@ -366,14 +551,19 @@ def _vlm(png: bytes, client: Client) -> tuple[list[str] | None, float, str | Non
     return lines, r.cost, None
 
 
-def ocr_page(pdf: pymupdf.Document, pno: int, client: Client | None):
+def ocr_page(pdf: pymupdf.Document, pno: int, client: Client | None, cache_only: bool = False):
+    """Строки страницы, счётчики сведения, цена, ошибка. `cache_only` и ответа VLM нет в кэше
+    — строки None (страница остаётся как была)."""
     pg = pdf[pno]
-    tpng = pg.get_pixmap(dpi=DPI_TESS, colorspace=pymupdf.csGRAY).tobytes("png")
-    tess = tesseract(tpng, 72 / DPI_TESS)
     vlm, cost, err = (None, 0.0, None)
     if client is not None:
         vpng = pg.get_pixmap(dpi=DPI_VLM, colorspace=pymupdf.csGRAY).tobytes("png")
-        vlm, cost, err = _vlm(vpng, client)
+        try:
+            vlm, cost, err = _vlm(vpng, client, cache_only)
+        except NotCached:
+            return pno, None, {}, 0.0, None
+    tpng = pg.get_pixmap(dpi=DPI_TESS, colorspace=pymupdf.csGRAY).tobytes("png")
+    tess = tesseract(tpng, 72 / DPI_TESS)
     lines, st = merge_lines(pno, tess, vlm)
     return pno, lines, st, cost, err
 
@@ -385,9 +575,11 @@ def ocr_doc(
     workers: int = 6,
     progress: Tick | None = None,
     pages: list[int] | None = None,
+    cache_only: bool = False,
 ) -> OcrResult:
     """Распознать нужные страницы (по умолчанию — все из `pages_to_ocr`) и заменить их строки
-    в IR (на месте); заново `analyze`."""
+    в IR (на месте); заново `analyze`. `cache_only` — пересобрать сведение строк по ответам
+    VLM из кэша моделей: страница без ответа в кэше не меняется и в `pages` не входит."""
     res = OcrResult(pages=pages_to_ocr(doc) if pages is None else pages)
     if not res.pages:
         return res
@@ -396,12 +588,14 @@ def ocr_doc(
 
     def one(pno: int):
         # у каждого потока свой документ: PyMuPDF не потокобезопасен
-        return ocr_page(pymupdf.open(pdf_path), pno, client)
+        return ocr_page(pymupdf.open(pdf_path), pno, client, cache_only)
 
     with ThreadPoolExecutor(workers) as ex:
         for k, (pno, lines, st, cost, err) in enumerate(ex.map(one, res.pages), 1):
             if progress:
                 progress(k, len(res.pages))
+            if lines is None:
+                continue
             new[pno] = lines
             res.words += st["words"]
             res.matched += st["matched"]
@@ -412,6 +606,7 @@ def ocr_doc(
             if client is not None and st["words"] >= 30 and st["matched"] / st["words"] < WEAK:
                 res.weak_pages.append(f"стр. {pno + 1}: {st['matched'] / st['words']:.0%} слов")
     pdf.close()
+    res.pages = sorted(new)
     doc.lines = [ln for ln in doc.lines if ln.page not in new]
     for pno in sorted(new):
         doc.lines += new[pno]

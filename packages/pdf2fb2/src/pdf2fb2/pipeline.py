@@ -13,7 +13,14 @@ from pathlib import Path
 from pdf2fb2.build.rules import Built, build
 from pdf2fb2.checks import report as checks
 from pdf2fb2.extract import glyphs
-from pdf2fb2.extract.ocr import LayerCheck, finish, foreign_layer, ocr_doc, pages_to_ocr
+from pdf2fb2.extract.ocr import (
+    MERGE_VERSION,
+    LayerCheck,
+    finish,
+    foreign_layer,
+    ocr_doc,
+    pages_to_ocr,
+)
 from pdf2fb2.extract.textlayer import extract
 from pdf2fb2.model.ir import BODY, Doc
 from pdf2fb2.output.fb2 import write
@@ -134,26 +141,43 @@ class Job:
         `pages_to_ocr`); IR с распознанным текстом — в кэш. Если в кэше распознаны не все
         нужные страницы (правило выбора страниц изменилось), распознаются только
         недостающие — уже оплаченное не повторяется."""
-        mode = "vlm" if client is not None else "tess"
+        # сведение строк с VLM менялось (MERGE_VERSION) — кэш под новым именем; без VLM
+        # сводить нечего, и кэш tesseract прежний
+        mode = f"m{MERGE_VERSION}.vlm" if client is not None else "tess"
         base = set(pages_to_ocr(doc))
         want = sorted(set(base if pages is None else pages))
         # страницы сверх `pages_to_ocr` (чужой слой) — кэш под своим именем, чтобы прежний
         # кэш остался тем, чем был; начинаем с него — оплаченные страницы не повторяются
         tag = ".layer" if set(want) - base else ""
-        cache = self.path("ocr", f"ir.v{EXTRACT_VERSION}{self._ir}{tag}.{mode}.json")
+
+        def name(tag: str, mode: str) -> Path:
+            return self.path("ocr", f"ir.v{EXTRACT_VERSION}{self._ir}{tag}.{mode}.json")
+
+        cache = name(tag, mode)
         meta = cache.with_suffix(".check.json")
-        start = cache
-        if tag and not cache.exists():
-            start = self.path("ocr", f"ir.v{EXTRACT_VERSION}{self._ir}.{mode}.json")
+        # с чего начать: свой кэш, кэш прежнего сведения, кэш без чужого слоя
+        modes = [mode, "vlm"] if client is not None else [mode]
+        starts = [name(t, m) for t in dict.fromkeys([tag, ""]) for m in modes]
+        start = next((p for p in starts if p.with_suffix(".check.json").exists()), None)
         old: checks.Check | None = None
-        if start.exists() and start.with_suffix(".check.json").exists() and not force:
+        if start is not None and start.exists() and not force:
             old = checks.Check(**json.loads(start.with_suffix(".check.json").read_text("utf-8")))
             cached = Doc.load(start)
             glyphs.repair(cached, self.src)  # кэш до починки символов (23f)
             have = {p.index for p in cached.pages if p.ocr}
+            if start.name.endswith(".vlm.json") and f".{mode}." not in start.name:
+                # кэш прежнего сведения: строки сводятся заново по ответам VLM из кэша
+                # моделей, без оплаты; страница без ответа в кэше остаётся как была
+                vlm_pages = sorted(p.index for p in cached.pages if p.ocr == "vlm")
+                ocr_doc(
+                    cached, self.src, client, progress=progress, pages=vlm_pages, cache_only=True
+                )
             need = [p for p in want if p not in have]
             if not need:
                 finish(cached)  # правила после распознавания могли измениться — OCR не повторяем
+                if start != cache:
+                    cached.save(cache)
+                    meta.write_text(json.dumps(old.__dict__, ensure_ascii=False), "utf-8")
                 return cached, old
             doc, want = cached, need
         res = ocr_doc(doc, self.src, client, progress=progress, pages=want)

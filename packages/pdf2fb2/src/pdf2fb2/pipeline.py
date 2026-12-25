@@ -12,6 +12,7 @@ from pathlib import Path
 
 from pdf2fb2.build.rules import Built, build
 from pdf2fb2.checks import report as checks
+from pdf2fb2.extract import glyphs
 from pdf2fb2.extract.ocr import LayerCheck, finish, foreign_layer, ocr_doc, pages_to_ocr
 from pdf2fb2.extract.textlayer import extract
 from pdf2fb2.model.ir import BODY, Doc
@@ -91,7 +92,11 @@ class Job:
     def extract(self, force: bool = False, progress: Callable | None = None) -> Doc:
         cache = self.path("extract", f"ir.v{EXTRACT_VERSION}{self._ir}.json")
         if cache.exists() and not force:
-            return Doc.load(cache)
+            doc = Doc.load(cache)
+            # IR, извлечённый до починки символов (23f), чинится при загрузке: новая версия
+            # этапа выбросила бы и оплаченное распознавание
+            glyphs.repair(doc, self.src)
+            return doc
         doc = self._extract(progress=progress)
         doc.save(cache)
         return doc
@@ -144,6 +149,7 @@ class Job:
         if start.exists() and start.with_suffix(".check.json").exists() and not force:
             old = checks.Check(**json.loads(start.with_suffix(".check.json").read_text("utf-8")))
             cached = Doc.load(start)
+            glyphs.repair(cached, self.src)  # кэш до починки символов (23f)
             have = {p.index for p in cached.pages if p.ocr}
             need = [p for p in want if p not in have]
             if not need:

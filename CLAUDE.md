@@ -1,12 +1,13 @@
 # pdf2fb2 — правила работы
 
-Сначала прочитай `README.md`, `docs/README.md` (карта документации и правила), `docs/guides/development.md` (разработка и лаборатория; команды — `docs/reference/cli.md`), `docs/explanation/architecture.md`, `docs/process/plan.md`.
+Сначала прочитай `README.md`, `docs/README.md` (карта документации и её правила), `docs/guides/development.md` (установка, проверки, тесты; руководства лаборатории), `docs/explanation/architecture.md`, `docs/process/plan.md`. Команды — `docs/reference/cli.md`.
 
 ## Режим работы
 
 - Разработка ведётся максимально автономно: бери следующий пункт из `docs/process/plan.md`, делай, проверяй, коммить и пушь в `main` сам. Отмечай сделанное в плане; решения с обоснованием — новым файлом в `docs/decisions/` (ADR по шаблону `docs/decisions/template.md`, строка в индексе `docs/decisions/README.md`), цифры замеров — отчётом в `docs/reports/`.
 - **Работа в worktree.** Сессия или агент в отдельной копии репозитория (ветка — не `main`) делает одну задачу плана: коммитит в свою ветку, перед PR — `git fetch && git rebase origin/main` и `./check --full`, открывает PR в `main` (`gh pr create`) с описанием и тем, как проверено, — итог `./check --full` (таблицу, которую он печатает в конце) вставляет в описание PR; отметку в `docs/process/plan.md` и решение новым файлом в `docs/decisions/` — в тот же PR. Сливает PR (`gh pr merge`) сессия, которая его открыла или запустила агента, — после `./check --full`. Выкладывает человек.
-- **История**: PR, который меняет видимое пользователю (сервис, читалка, `convert`/`submit`, FB2, отчёт), добавляет строку в раздел «Не выложено» `CHANGELOG.md`; после выкладки (тег `deploy-…` ставит `./deploy`) следующий PR переносит раздел под тег. Закрытый этап уходит из плана в `CHANGELOG.md` строкой.
+- **История**: PR, который меняет видимое пользователю (сервис, читалка, `convert`/`submit`, FB2, отчёт), добавляет строку в раздел «Не выложено» `CHANGELOG.md` (правила — в его шапке). Закрытый этап сворачивается в плане в строку «Сделано» со ссылками на решения и отчёты.
+- **Документы**: правка, которая меняет поведение, правит живые документы (`docs/explanation`, `guides`, `reference`, `process`, README, навык) в том же PR; снимки (`docs/research`, `docs/reports`) и ADR не переписываются — правила в `docs/README.md`. Ссылки проверяет `tests/test_links.py`, справку с кодом сверяет `tests/test_docs.py`.
 - **Доработка качества** (этап 23 плана) — по `docs/process/workflow.md`: одна доработка на сессию, цель и цифры записаны до правки, замер на рабочих наборах, сводка holdout6 до и после.
 - Спрашивай человека только о том, что действительно его: вкус оформления, траты подписок, действия с sudo, выкладка.
 - Если нужно что-то с sudo или выкладка — подготовь точные команды и попроси (см. «Сервер»).
@@ -22,12 +23,12 @@
 
 ## Окружение
 
-- Код — uv workspace: `packages/pdf2fb2` (конвейер, сервис, CLI `pdf2fb2`; он один в образе) и `packages/pdf2fb2-lab` (лаборатория оценки, CLI `pdf2fb2-lab`: bench, mutate, judge, holdout…). `uv sync` в корне ставит оба. Лаборатория импортирует `pdf2fb2`, обратно — никогда (контракт import-linter `no-lab`).
-- Python через `uv`. Проверки — `./check` (по изменениям относительно `origin/main`: только документы — без тестов, код — быстрые тесты) и `./check --full` (всё) перед PR; хуки на коммит — `uv run pre-commit install` (ruff check, ruff format --check, import-linter — слои кода и запрет лаборатории, контракты в `pyproject.toml`). Тесты по отдельности — `uv run pytest` (быстрые: без маркеров `slow` и `layout`; все — `uv run pytest -m ""`; маркеры и подмена модели разметки — `pyproject.toml`, `tests/conftest.py`).
+- Код — uv workspace: `packages/pdf2fb2` (конвейер, сервис, CLI `pdf2fb2`; он один в образе) и `packages/pdf2fb2-lab` (лаборатория оценки, CLI `pdf2fb2-lab`). Лаборатория импортирует `pdf2fb2`, обратно — никогда (контракт import-linter `no-lab`). Python через `uv`, `uv sync` в корне ставит оба пакета.
+- Проверки: `./check` (по изменениям относительно `origin/main`) и `./check --full` (всё) перед PR; хуки на коммит — `uv run pre-commit install`; тесты по отдельности — `uv run pytest` (быстрые), `uv run pytest -m ""` (все). Маркеры, слои кода и проверка рефакторинга (`bench --no-llm` до и после) — `docs/guides/development.md`.
 - Секреты: ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key` (для разработки); в сервисе — `/srv/pdf2fb2/secrets/`. В репозиторий секреты не попадают.
 - Наборы книг (`~/books/…`: рабочий, справочный, синтетика, отложенные, задания вычитки) и полки сервиса («мои книги» и «для вычитки и оценок») — `docs/reference/datasets.md`. Образцы PDF и эталоны — `~/books/samples` (не в git: авторские права и размер). Мелкие синтетические фикстуры для тестов — можно в `tests/fixtures`.
 - Тяжёлые прогоны (OCR, модели разметки) — в фоне, с логом в файл.
 
 ## Сервер
 
-Сервер `home` описан в `~/programming/homeserver` (README и CLAUDE.md там). Кратко: всё, что работает само, — Docker-контейнер; выкладка — `./deploy pdf2fb2` с Мака человеком; у Claude на сервере нет sudo и группы `docker`. Правила для `compose.yaml` — в README homeserver. Видеокарта RTX 3050 Mobile 4 ГБ, драйвер NVIDIA пока не установлен.
+Сервер `home` описан в `~/programming/homeserver` (README и CLAUDE.md там). Кратко: всё, что работает само, — Docker-контейнер; выкладка — `./deploy` этого репозитория с Мака человеком (`docs/guides/deploy.md`); у Claude на сервере нет sudo и группы `docker`. Правила для `compose.yaml` — в README homeserver. Видеокарта RTX 3050 Mobile 4 ГБ, драйвер NVIDIA пока не установлен.

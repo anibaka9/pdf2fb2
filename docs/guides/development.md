@@ -45,6 +45,10 @@ import-linter (`uv run lint-imports`, хук pre-commit) проверяет ко
 
 Приватные `_имена` другого модуля не берутся: что нужно соседу, объявляется публичным в своём модуле (сторожит `tests/test_private_names.py`, [решение 0058](../decisions/0058-text-layer-no-foreign-private-names.md)).
 
+## Правка без изменения поведения
+
+Рефакторинг, перенос модулей, переименования: тесты зелёные, а FB2 и отчёты образцов без моделей до и после совпадают — `uv run pdf2fb2-lab bench ~/books/samples --no-llm` до правки и после, разница с прошлым прогоном пустая (так проверялись шаги кода этапа 24, решения [0058](../decisions/0058-text-layer-no-foreign-private-names.md)–[0062](../decisions/0062-lab-workspace-package.md)). Любое расхождение объясняется в PR.
+
 ## Ключ, конфиг, образцы
 
 - Ключ OpenCode Zen — `~/.config/pdf2fb2/opencode.key`; без ключа работает `--no-llm`.

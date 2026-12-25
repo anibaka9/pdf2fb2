@@ -104,6 +104,8 @@ flowchart TD
 
 Код — в `src/pdf2fb2/`, подпакетами по слоям (решение [0059](../decisions/0059-subpackages-by-layer.md)): `model/` (IR и модель книги), `extract/` (текстовый слой, OCR), `build/` (сборка по правилам), `stages/` (этапы с моделью), `llm/` (клиент и пакетный конфиг), `output/` (FB2, карта мест), `checks/` (проверки и отчёт), `service/` (сервис и просмотр; HTML — `service/templates/`, CSS и JS — `service/static/`, читаются через `importlib.resources`), `lab/` (лаборатория оценки, разд. 10.1); наверху — `text.py`, `pipeline.py`, `client.py`, `cli.py`. Тесты — в `tests/` по тем же папкам. Пути в таблицах — от `src/pdf2fb2/`.
 
+Слои сверху вниз (импорт — только вниз; проверяет import-linter, решение [0061](../decisions/0061-import-linter.md)): `cli` → `service` → `client` → `pipeline` → `stages` → `build` | `extract` | `output` (друг друга не импортируют) → `checks` → `llm` → `model` → `text`. Лабораторию (`lab/`) не импортирует никто, кроме `cli.py` (до этапа 24i); сама она — вне слоёв. Четыре импорта вверх записаны исключениями: проверка оглавления → `build/headings.title_variants`, проверка схемы → `output/fb2.validate`, свидетель → `extract/ocr.tesseract`, сборка → `stages/blocks`.
+
 Модули не берут друг у друга приватные `_имена`: что нужно другому модулю, объявлено публичным в своём (решение [0058](../decisions/0058-text-layer-no-foreign-private-names.md)).
 
 | Модуль | Отвечает за | Кто решает |

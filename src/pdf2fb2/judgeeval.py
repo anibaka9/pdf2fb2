@@ -1,4 +1,4 @@
-"""Замер визуального судьи без человека (`docs/evals.md`, разд. 10; этап 20, шаг 6).
+"""Замер визуального судьи без человека (`docs/reports/2026-12-24-visual-judge.md`; этап 20, шаг 6).
 
 Судье не верим, пока не измерили. Три источника правды, ни один не от самого судьи:
 
@@ -204,7 +204,7 @@ def truth_groups(t: dict, slice_: str) -> tuple[list[str], list[str]]:
     return bad, known
 
 
-ASSERTED = {  # места из утверждений справочного набора (docs/evals.md, разд. 9)
+ASSERTED = {  # места из утверждений справочного набора (docs/reports/2026-12-24-reference-set.md)
     ("gut-25623-barbarians", 2): ["B2"],
     ("gut-36227-der-fremde", 5): ["P6"],
     ("gut-39273-european-morals-1", 45): ["N1", "N3"],

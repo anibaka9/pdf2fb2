@@ -65,18 +65,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="итог, с которым сравнивать (по умолчанию — прошлый на ревизии из main)",
     )
     asr = sub.add_parser(
-        "assertions", help="проверить FB2 утверждениями о страницах (docs/evals.md)"
+        "assertions",
+        help=(
+            "проверить FB2 утверждениями о страницах"
+            " (docs/research/2026-12-24-evals.md, разд. 5.2 А)"
+        ),
     )
     asr.add_argument("fb2", type=Path)
     asr.add_argument("file", type=Path, help="файл утверждений")
     asr.add_argument("--all", action="store_true", help="показать и выполненные")
     rg = sub.add_parser(
-        "refgold", help="эталоны справочного набора из исходников (docs/evals.md, разд. 9)"
+        "refgold",
+        help="эталоны справочного набора из исходников (docs/reports/2026-12-24-reference-set.md)",
     )
     rg.add_argument("names", nargs="*", help="книги из manifest.toml (по умолчанию все)")
     rg.add_argument("--root", type=Path, default=Path("~/books/reference"))
     syn = sub.add_parser(
-        "synth", help="синтетический набор: PDF с эталоном по построению (docs/evals.md, разд. 11)"
+        "synth",
+        help=(
+            "синтетический набор: PDF с эталоном по построению"
+            " (docs/reports/2026-12-24-synthetic.md)"
+        ),
     )
     syn.add_argument("names", nargs="*", help="рецепты (synth.RECIPES; по умолчанию все)")
     syn.add_argument("--root", type=Path, default=Path("~/books/synthetic"))
@@ -84,7 +93,11 @@ def build_parser() -> argparse.ArgumentParser:
     rev.add_argument("fb2", type=Path)
     rev.add_argument("gold", type=Path, help="gold/<имя>.json")
     mut = sub.add_parser(
-        "mutate", help="мутации: насколько отчёт ловит каждый класс дефекта (docs/evals.md)"
+        "mutate",
+        help=(
+            "мутации: насколько отчёт ловит каждый класс дефекта"
+            " (docs/reports/2026-12-24-mutations.md)"
+        ),
     )
     mut.add_argument(
         "paths", nargs="*", type=Path, help="PDF или папки (по умолчанию — 6 книг рабочего набора)"
@@ -102,7 +115,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     jd = sub.add_parser(
         "judge",
-        help="визуальный судья: страница PDF против места книги (лаборатория, docs/evals.md)",
+        help=(
+            "визуальный судья: страница PDF против места книги"
+            " (лаборатория, docs/reports/2026-12-24-visual-judge.md)"
+        ),
     )
     jd.add_argument("pdf", type=Path)
     jd.add_argument("--fb2", type=Path, help="книга (по умолчанию — рядом с PDF, .fb2)")
@@ -112,7 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
     jd.add_argument("--json", type=Path, help="записать вердикты в JSON")
     ho = sub.add_parser(
         "holdout",
-        help="отложенный набор: прогон и только сводка цифрами (набор не читается, evals.md)",
+        help=(
+            "отложенный набор: прогон и только сводка цифрами"
+            " (набор не читается, docs/reports/2026-12-24-holdout6.md)"
+        ),
     )
     ho.add_argument("root", type=Path, help="папка набора с manifest.json")
     ho.add_argument("--work", type=Path, default=Path("~/books/bench-runs/work"))
@@ -128,7 +147,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rn = sub.add_parser(
         "review-notes",
-        help="вычитка человеком: задание, замечания, раскладка по классам, замер (evals.md)",
+        help=(
+            "вычитка человеком: задание, замечания, раскладка по классам, замер"
+            " (docs/reports/2026-12-24-human-review.md)"
+        ),
     )
     rn.add_argument(
         "action",

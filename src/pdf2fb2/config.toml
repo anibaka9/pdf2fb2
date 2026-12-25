@@ -71,7 +71,7 @@ json = true
 timeout = 240
 
 [stages.notes]  # вычитка человеком: замечание своими словами + пара картинок места → класс
-# каталога (notes.py, docs/evals.md разд. 15). Та же модель, что у судьи: видит те же пары
+# каталога (notes.py, docs/reports/2026-12-24-human-review.md). Та же модель, что у судьи: видит те же пары
 model = "gemini-3.8-flash"
 max_tokens = 6000
 reasoning_effort = "low"

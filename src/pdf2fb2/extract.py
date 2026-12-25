@@ -10,13 +10,14 @@ from __future__ import annotations
 import json
 import re
 import statistics
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import pymupdf
+
+from pdf2fb2.text import norm_key
 
 # прогресс этапа: (сделано, всего) — для строки прогресса в сервисе
 Tick = Callable[[int, int], None]
@@ -318,18 +319,10 @@ def _figure_regions(pg: pymupdf.Page) -> list[pymupdf.Rect]:
 
 # --- анализ -----------------------------------------------------------------------
 
-_DIGITS = re.compile(r"\d+")
 _ROMAN = re.compile(
     r"^(?=[ivxlcdm]+$)m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$", re.I
 )
 _JUNK_TOC = re.compile(r"^_(Hlk|Toc|Ref|GoBack)\w*$|\.pdf$", re.I)
-
-
-def norm_key(text: str) -> str:
-    """Ключ для поиска повторов: без цифр, регистра и лишних пробелов."""
-    t = unicodedata.normalize("NFKC", text).lower()
-    t = _DIGITS.sub("#", t)
-    return re.sub(r"\s+", " ", t).strip()
 
 
 _ROMAN_VAL = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}

@@ -87,17 +87,20 @@ def is_label(text: str) -> bool:
     return bool(_LABEL.match(t)) and len(t) <= 24
 
 
-def _bold(ln: Line) -> bool:
+def is_bold(ln: Line) -> bool:
+    """Вся строка жирная."""
     sp = [s for s in ln.spans if s.text.strip()]
     return bool(sp) and all(s.bold for s in sp)
 
 
-def _caps(text: str) -> bool:
+def is_caps(text: str) -> bool:
+    """Текст капсом (≥ 90% букв заглавные, букв не меньше трёх)."""
     letters = [c for c in text if c.isalpha()]
     return len(letters) >= 3 and sum(c.isupper() for c in letters) >= 0.9 * len(letters)
 
 
-def _in_region(ln: Line, regions: list, kinds: tuple[str, ...]) -> bool:
+def in_region(ln: Line, regions: list, kinds: tuple[str, ...]) -> bool:
+    """Строка внутри области модели разметки одного из видов `kinds`."""
     x0, y0, x1, y1 = ln.bbox
     cy = (y0 + y1) / 2
     for r in regions:
@@ -175,10 +178,11 @@ class Row:
     @property
     def bold(self) -> bool:
         main = [ln for ln in self.lines if re.search(r"[^\W\d_]{2}", ln.text)]
-        return bool(main) and all(_bold(ln) for ln in main)
+        return bool(main) and all(is_bold(ln) for ln in main)
 
 
-def _rows(lines: list[Line]) -> list[Row]:
+def line_rows(lines: list[Line]) -> list[Row]:
+    """Строки, сгруппированные в ряды по высоте (для печатного оглавления)."""
     out: list[Row] = []
     for ln in lines:
         if not ln.text.strip():
@@ -271,7 +275,7 @@ def find_printed_toc(doc: Doc, by_page: dict[int, list[Line]]) -> list[PrintedTo
     marked: dict[int, list[TocRow]] = {}
     for p in cand:
         lines = [ln for ln in by_page.get(p, []) if ln.role == BODY]
-        rows = _toc_rows(_rows(lines))
+        rows = _toc_rows(line_rows(lines))
         nums = [tr.number for tr in rows if tr.kind == "entry"]
         titled = any(_TOC_TITLE.match(tr.row.text) for tr in rows[:4])
         if len(nums) < (3 if titled else 5) or (not titled and len(nums) < 0.3 * len(rows)):
@@ -317,7 +321,7 @@ def _parse_toc(rows: list[TocRow]) -> list[Entry]:
         return []
     size = statistics.median(tr.row.size for tr in entries)
     bold = sum(tr.row.bold for tr in entries) > len(entries) / 2
-    caps = sum(_caps(tr.title) for tr in entries) > len(entries) / 2
+    caps = sum(is_caps(tr.title) for tr in entries) > len(entries) / 2
 
     def group_like(tr: TocRow) -> bool:
         t = tr.row.text
@@ -326,7 +330,7 @@ def _parse_toc(rows: list[TocRow]) -> list[Entry]:
         return bool(
             tr.row.size >= size + 0.5
             or (tr.row.bold and not bold)
-            or (_caps(t) and not caps)
+            or (is_caps(t) and not caps)
             or _PART.match(t)
         )
 
@@ -389,7 +393,7 @@ def _parse_toc(rows: list[TocRow]) -> list[Entry]:
             has_groups = True
         title = _join([b.row.text for b in buf] + [tr.title])
         # автор перед названием («Гринин Л. Е. Название») снимается только при поиске в
-        # тексте (`_variants`): «Создание С. И. Шварцбурдом…» — не автор
+        # тексте (`title_variants`): «Создание С. И. Шварцбурдом…» — не автор
         raw.append(("entry", title, tr.number or 0, tr))
         buf = []
         after_entry = True
@@ -476,9 +480,9 @@ def styled(ln: Line, ctx: Ctx) -> bool:
     t = ln.text.strip()
     return (
         ln.size >= ctx.body_size + 0.4
-        or _bold(ln)
-        or _caps(t)
-        or _in_region(ln, ctx.doc.pages[ln.page].layout, ("section-header", "title"))
+        or is_bold(ln)
+        or is_caps(t)
+        or in_region(ln, ctx.doc.pages[ln.page].layout, ("section-header", "title"))
     )
 
 
@@ -489,7 +493,9 @@ def heading_like(lines: list[Line], ctx: Ctx) -> bool:
 
 
 @functools.lru_cache(maxsize=4096)
-def _variants(title: str) -> tuple[str, ...]:
+def title_variants(title: str) -> tuple[str, ...]:
+    """Как пункт оглавления может стоять в тексте: целиком, без номера, без авторов
+    (нормализовано, первый — целиком)."""
     t = norm(title)
     out = [t]
     m = _ENUM.match(title)
@@ -509,7 +515,7 @@ def find_lines(
     """Строки (до 6 подряд), чей текст — заголовок `title` (с номером или без, с
     авторами или без). Перед найденным может стоять строка-метка («3», «Глава 1»): она
     входит в заголовок. Возвращает индекс первой строки и строки."""
-    wants = _variants(title)
+    wants = title_variants(title)
     best: tuple[float, int, list[Line]] | None = None
     # надпись внутри рисунка («Scaled Dot-Product Attention» на схеме) — только если
     # настоящего заголовка дальше нет
@@ -522,7 +528,7 @@ def find_lines(
             continue
         if plain is not None and lines[i].page != plain[1][0].page:
             return plain
-        figure = _in_region(lines[i], ctx.doc.pages[lines[i].page].layout, ("picture",))
+        figure = in_region(lines[i], ctx.doc.pages[lines[i].page].layout, ("picture",))
         acc = ""
         for j in range(i, min(i + 6, len(lines))):
             if lines[j].id in ctx.used:
@@ -702,7 +708,7 @@ def _bookmarks_agree(doc: Doc, entries: list[Entry]) -> float:
         if {e.page - 1, e.page, e.page + 1} & pages:
             hit += 1
             continue
-        vs = _variants(e.title)
+        vs = title_variants(e.title)
         if any(
             v == m
             or (
@@ -809,7 +815,7 @@ def find(doc: Doc, by_page: dict[int, list[Line]], body_size: float) -> Found:
 
 
 def _style(r: Row, ctx: Ctx) -> tuple[float, bool, bool]:
-    return (round(r.size * 2) / 2, r.bold, _caps(r.text))
+    return (round(r.size * 2) / 2, r.bold, is_caps(r.text))
 
 
 def typographic(ctx: Ctx, found: Found) -> None:
@@ -825,7 +831,7 @@ def typographic(ctx: Ctx, found: Found) -> None:
     # стили: частые стили, похожие на основной текст (жирный кегля текста на каждой
     # странице — врезки, термины), без номеров — не заголовки
     styles = Counter(_style(g[-1], ctx) for g in groups)
-    numbered: Counter[tuple] = Counter(_style(g[-1], ctx) for g in groups if _number(_text(g)))
+    numbered: Counter[tuple] = Counter(_style(g[-1], ctx) for g in groups if number_depth(_text(g)))
     pages = max(1, len(doc.pages))
     keep = set()
     for st, c in styles.items():
@@ -841,13 +847,13 @@ def typographic(ctx: Ctx, found: Found) -> None:
     rank = {s: i + 1 for i, s in enumerate(order)}
     depth_of: dict[tuple, Counter[int]] = {}
     for g in groups:
-        d = _number(_text(g))
+        d = number_depth(_text(g))
         if d:
             depth_of.setdefault(_style(g[-1], ctx), Counter())[d] += 1
-    use_numbers = sum(1 for g in groups if _number(_text(g))) >= 3
+    use_numbers = sum(1 for g in groups if number_depth(_text(g))) >= 3
     for g in groups:
         st = _style(g[-1], ctx)
-        d = _number(_text(g))
+        d = number_depth(_text(g))
         if use_numbers and d:
             lv = d
         elif use_numbers and st in depth_of:
@@ -882,7 +888,7 @@ def styled_groups(
             continue
         page = doc.pages[p]
         lines = [ln for ln in ctx.by_page.get(p, []) if ln.role == BODY and ln.id not in skip]
-        rows = _rows(lines)
+        rows = line_rows(lines)
         prev: list[Row] | None = None
         for k, r in enumerate(rows):
             if not _candidate(r, rows, k, page, ctx):
@@ -951,7 +957,7 @@ def _text(g: list[Row]) -> str:
     return " ".join(r.text for r in g)
 
 
-def _number(t: str) -> int:
+def number_depth(t: str) -> int:
     """Глубина номера раздела: «3» — 1, «3.2» — 2, «A.1» — 2; без номера — 0."""
     m = re.match(r"^\s*((?:\d+|[A-Z])(?:\.\d+)*)\.?\s+[^\W\d_]", t)
     if not m:
@@ -976,12 +982,12 @@ def _candidate(r: Row, rows: list[Row], k: int, page, ctx: Ctx) -> bool:
     for a, b in zip(ls, ls[1:], strict=False):
         if b.bbox[0] - a.bbox[2] > 2 * r.size and not is_label(a.text):
             return False
-    if not (r.size >= ctx.body_size + 0.8 or r.bold or (_caps(t) and len(t) >= 4)):
-        if not _in_region(r.lines[0], page.layout, ("section-header", "title")):
+    if not (r.size >= ctx.body_size + 0.8 or r.bold or (is_caps(t) and len(t) >= 4)):
+        if not in_region(r.lines[0], page.layout, ("section-header", "title")):
             return False
     if t[:1].islower() or re.search(r"[,;\-–—(]$", t):
         return False
-    if _in_region(
+    if in_region(
         r.lines[0],
         page.layout,
         ("table", "picture", "formula", "caption", "page-header", "footnote"),
@@ -993,7 +999,7 @@ def _candidate(r: Row, rows: list[Row], k: int, page, ctx: Ctx) -> bool:
             return False
     if page.ocr:
         # скан: кегль приблизителен, жирного нет — только капс или номер, по центру
-        if not (_caps(t) or _number(t)):
+        if not (is_caps(t) or number_depth(t)):
             return False
     # один в своей колонке: рядом по горизонтали на той же высоте нет текста
     y0, y1 = r.lines[0].bbox[1], r.lines[0].bbox[3]

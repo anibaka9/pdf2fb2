@@ -29,9 +29,10 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from pdf2fb2.book import Book, Cite, EmptyLine, Image, Para, Poem, Section, Table
-from pdf2fb2.checks import OK, WARN, Check, _inline_text, words
+from pdf2fb2.book import Book, Cite, EmptyLine, Image, Para, Poem, Section, Table, inline_text
+from pdf2fb2.checks import OK, WARN, Check
 from pdf2fb2.extract import BODY, Doc, Line
+from pdf2fb2.text import squash
 
 # виды замечаний: фиксированный список, модель выбирает из него
 KINDS = [
@@ -226,7 +227,7 @@ def _pages0(sources: list[str]) -> set[int]:
 
 
 def _text(p: Para) -> str:
-    return " ".join(_inline_text(p.inlines).split())
+    return " ".join(inline_text(p.inlines).split())
 
 
 def _items(sec: Section, depth: int) -> list[Item]:
@@ -250,7 +251,7 @@ def _items(sec: Section, depth: int) -> list[Item]:
                 out.append(Item("subtitle" if b.subtitle else "para", _text(b), b.sources))
             case Table():
                 for row in b.rows:
-                    cells = [" ".join(_inline_text(c.inlines).split()) for c in row]
+                    cells = [" ".join(inline_text(c.inlines).split()) for c in row]
                     out.append(Item("row", " | ".join(cells), b.sources))
             case Image():
                 what = "формула" if b.formula else "рисунок"
@@ -640,10 +641,6 @@ def _kind(k: object) -> str | None:
     return None
 
 
-def _squash(s: str) -> str:
-    return "".join(words(s))
-
-
 def verify(raw: object, doc: Doc) -> tuple[list[Note], list[str], int]:
     """Замечания модели → проверенные; непроверяемые — с причиной; число с низкой
     уверенностью."""
@@ -654,7 +651,7 @@ def verify(raw: object, doc: Doc) -> tuple[list[Note], list[str], int]:
 
     def ptext(p0: int) -> str:
         if p0 not in page_text_cache:
-            page_text_cache[p0] = _squash(" ".join(ln.text for ln in lines_by_page.get(p0, [])))
+            page_text_cache[p0] = squash(" ".join(ln.text for ln in lines_by_page.get(p0, [])))
         return page_text_cache[p0]
 
     notes: list[Note] = []
@@ -688,7 +685,7 @@ def verify(raw: object, doc: Doc) -> tuple[list[Note], list[str], int]:
         if quote:
             # цитата из таблицы или нескольких строк: каждый кусок ищется отдельно — порядок
             # ячеек в текстовом слое PDF не тот, что в книге
-            frags = [q for f in re.split(r"\s*\|\s*", quote) if len(q := _squash(f)) >= 4]
+            frags = [q for f in re.split(r"\s*\|\s*", quote) if len(q := squash(f)) >= 4]
             if not frags:
                 quote = ""
             else:

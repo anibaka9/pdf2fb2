@@ -142,14 +142,14 @@ def quick_profile(job: Job, client, doc: Doc | None = None):
 def quick_info(pdf: Path, work_root: Path, llm: bool = True) -> tuple[str, str]:
     """Название и авторы сразу после загрузки (этап 13): модель по началу книги, без
     модели или без бюджета — метаданные PDF. Пустая строка — не нашлось."""
-    from pdf2fb2.build import _authors, _title
+    from pdf2fb2.build import doc_authors, doc_title
     from pdf2fb2.llm import BudgetExceeded
 
     job = Job(pdf, work_root)
     doc = job.quick()
-    title = _title(doc)
+    title = doc_title(doc)
     title = "" if title == Path(doc.source).stem else title
-    authors = [a for a in _authors(doc) if a.nickname != "Неизвестный автор"]
+    authors = [a for a in doc_authors(doc) if a.nickname != "Неизвестный автор"]
     client, _ = _client(job, llm)
     if client is not None:
         try:
@@ -225,7 +225,7 @@ def assemble(doc: Doc, pdf: Path, client=None, prof=None, stage=None) -> Assembl
     делает между распознаванием и проверками. Без клиента — только правила (бесплатно);
     так же собирает книгу `mutate` для мутационного тестирования проверок."""
     from pdf2fb2 import blocks, structure
-    from pdf2fb2.build import _title
+    from pdf2fb2.build import doc_title
     from pdf2fb2.llm import BudgetExceeded
     from pdf2fb2.profile import apply_profile
     from pdf2fb2.proofread import proofread
@@ -239,11 +239,11 @@ def assemble(doc: Doc, pdf: Path, client=None, prof=None, stage=None) -> Assembl
 
     def revise(doc, by_page, found, body_size) -> None:
         nonlocal srev
-        title = (prof.title if prof and prof.title else "") or _title(doc)
+        title = (prof.title if prof and prof.title else "") or doc_title(doc)
         srev = structure.revise(doc, by_page, found, body_size, client, title)
 
     def classify(groups, pdf_doc):
-        title = (prof.title if prof and prof.title else "") or _title(doc)
+        title = (prof.title if prof and prof.title else "") or doc_title(doc)
         body = f"{doc.stats.get('body_font', '?')} {doc.stats.get('body_size', '?')}"
         return blocks.classify(client, groups, pdf_doc, title, doc.stats.get("lang", "?"), body)
 

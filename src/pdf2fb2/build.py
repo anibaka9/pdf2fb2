@@ -35,10 +35,10 @@ from pdf2fb2.book import (
     Table,
     Text,
 )
-from pdf2fb2.checks import words
 from pdf2fb2.extract import BODY, Doc, Line, Span
 from pdf2fb2.headings import find as find_headings
 from pdf2fb2.headings import fix_levels, is_label
+from pdf2fb2.text import words
 
 # --- что собираем по ходу ---------------------------------------------------------------
 
@@ -218,9 +218,9 @@ def build(
     items = fix_levels(items, _title_text, typographic=ctx.heading_source == "оформление")
     items, block_res = _blockify(items, ctx, classify)
     book = Book(
-        title=_title(doc),
+        title=doc_title(doc),
         lang=doc.stats.get("lang", "ru"),
-        authors=_authors(doc),
+        authors=doc_authors(doc),
         sections=_nest(items),
         notes=ctx.notes,
         notes_title="Примечания" if doc.stats.get("lang") == "ru" else "Notes",
@@ -795,7 +795,7 @@ _BLOCK_END = re.compile(
     r"^(литература|библиография|список литературы|references|bibliography|works cited)\.?$",
     re.I,
 )
-_NOTES_TITLE = re.compile(r"^(примечания|комментарии|сноски|notes|endnotes|end notes)\.?$", re.I)
+NOTES_TITLE = re.compile(r"^(примечания|комментарии|сноски|notes|endnotes|end notes)\.?$", re.I)
 
 
 def _plain(inl: list[Inline]) -> str:
@@ -833,7 +833,7 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
         title = _plain(it.inlines).strip() if it.kind == "para" else ""
         if it.kind == "heading":
             title = " ".join(_plain(p.inlines) for p in it.title).strip()
-        if not _NOTES_TITLE.match(title):
+        if not NOTES_TITLE.match(title):
             out.append(it)
             i += 1
             continue
@@ -1403,7 +1403,7 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
         lns = [lines[s] for s in it.sources if s in lines]
         # код (моноширинный не основным шрифтом) — не блок; у скана с текстовым слоем
         # (GlyphLessFont) моноширинный весь текст
-        if not lns or all(_is_code(ln) and B._dominant_family([ln]) != body_fam for ln in lns):
+        if not lns or all(_is_code(ln) and B.dominant_family([ln]) != body_fam for ln in lns):
             continue
         page = ctx.doc.pages[lns[0].page]
         paras.append(
@@ -1414,8 +1414,7 @@ def _blockify(items: list[Item], ctx: Ctx, classify: Callable | None) -> tuple[l
                 subtitle=it.subtitle,
                 bullet=it.bullet_x is not None,
                 # скан с текстовым слоем (GlyphLessFont): шрифта нет, кегль по рамкам слов
-                scanned=bool(page.scanned or page.ocr)
-                or B._dominant_family(lns) == "glyphlessfont",
+                scanned=bool(page.scanned or page.ocr) or B.dominant_family(lns) == "glyphlessfont",
             )
         )
     frames = B.frames(ctx.flow, body_fam, ctx.body_size)
@@ -1691,14 +1690,16 @@ def _nest(items: list[Item]) -> list[Section]:
 # --- метаданные -------------------------------------------------------------------------
 
 
-def _title(doc: Doc) -> str:
+def doc_title(doc: Doc) -> str:
+    """Название книги из метаданных PDF; служебное («untitled», имя файла) — имя файла."""
     t = (doc.meta.get("title") or "").strip()
     if t and not re.search(r"\.(pdf|docx?|indd|tex)$|^untitled|^microsoft", t, re.I):
         return t
     return Path(doc.source).stem
 
 
-def _authors(doc: Doc) -> list[Author]:
+def doc_authors(doc: Doc) -> list[Author]:
+    """Авторы из метаданных PDF; нет их — «Неизвестный автор»."""
     a = (doc.meta.get("author") or "").strip()
     if not a:
         return [Author(nickname="Неизвестный автор")]

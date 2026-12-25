@@ -50,7 +50,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from pdf2fb2.checks import words
+from pdf2fb2.text import words
 
 KINDS = (
     "present",

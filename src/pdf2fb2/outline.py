@@ -76,18 +76,18 @@ def read(fb2: Path) -> list[Entry]:
 def from_book(book) -> list[Entry]:
     """То же, что `read`, но по модели книги (до записи FB2): страница — по происхождению
     первого абзаца секции (id строки `pNNNN…`), объём — текст абзацев без заголовков."""
-    from pdf2fb2.book import Section
-    from pdf2fb2.checks import _inline_text, _section
+    from pdf2fb2.book import Section, inline_text
+    from pdf2fb2.checks import section_pieces
 
     out: list[Entry] = []
 
     def walk(sec: Section, level: int) -> None:
         entry = None
         if sec.title:
-            t = " / ".join(" ".join(_inline_text(p.inlines).split()) for p in sec.title)
-            ps = [p for p in _section(sec) if p.sources]
+            t = " / ".join(" ".join(inline_text(p.inlines).split()) for p in sec.title)
+            ps = [p for p in section_pieces(sec) if p.sources]
             m = re.match(r"p(\d+)", ps[0].sources[0]) if ps else None
-            size = sum(len(p.text.strip()) for p in _section(sec) if p.kind != "title")
+            size = sum(len(p.text.strip()) for p in section_pieces(sec) if p.kind != "title")
             entry = Entry(level, t, int(m.group(1)) + 1 if m else 0, size, 0)
             out.append(entry)
         start = len(out)
@@ -135,12 +135,12 @@ def _norm(s: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", s))
 
 
-def _same(a: str, b: str) -> bool:
+def same_title(a: str, b: str) -> bool:
     """Заголовок книги `a` — это пункт `b` (эталона, закладки, оглавления): так же, как их
     ищет `headings` — с номером или без, с авторами в оглавлении или без."""
-    from pdf2fb2.headings import _variants
+    from pdf2fb2.headings import title_variants
 
-    return any(_same1(a, v) for v in [b, *_variants(b)[1:]])
+    return any(_same1(a, v) for v in [b, *title_variants(b)[1:]])
 
 
 @functools.lru_cache(maxsize=65536)
@@ -197,14 +197,14 @@ def compare(got: list[Entry], want: list[tuple[int, str]]) -> Score:
     dp = [[0] * (m + 1) for _ in range(n + 1)]
     for i in range(n - 1, -1, -1):
         for j in range(m - 1, -1, -1):
-            if _same(got[i].title, want[j][1]):
+            if same_title(got[i].title, want[j][1]):
                 dp[i][j] = dp[i + 1][j + 1] + 1
             else:
                 dp[i][j] = max(dp[i + 1][j], dp[i][j + 1])
     pairs = []
     i = j = 0
     while i < n and j < m:
-        if _same(got[i].title, want[j][1]) and dp[i][j] == dp[i + 1][j + 1] + 1:
+        if same_title(got[i].title, want[j][1]) and dp[i][j] == dp[i + 1][j + 1] + 1:
             pairs.append((i, j))
             i += 1
             j += 1

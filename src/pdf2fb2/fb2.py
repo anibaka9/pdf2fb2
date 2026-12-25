@@ -364,6 +364,30 @@ def write(book: Book, path: Path, pages: tuple | None = None) -> etree._ElementT
     return tree
 
 
+# --- чтение ----------------------------------------------------------------
+
+
+def read_meta(path: Path) -> tuple[str, str]:
+    """Название и авторы (через запятую) из готового FB2 — для списка книг сервиса и OPDS;
+    файла нет или он не читается — пустые строки."""
+    ns = f"{{{FB}}}"
+    try:
+        tree = etree.parse(str(path))
+    except (OSError, etree.XMLSyntaxError):
+        return "", ""
+    ti = tree.find(f".//{ns}title-info")
+    if ti is None:
+        return "", ""
+    title = ti.findtext(f"{ns}book-title") or ""
+    names = []
+    for a in ti.findall(f"{ns}author"):
+        parts = [a.findtext(f"{ns}{k}") or "" for k in ("first-name", "last-name")]
+        name = " ".join(p for p in parts if p) or a.findtext(f"{ns}nickname") or ""
+        if name:
+            names.append(name)
+    return title, ", ".join(names)
+
+
 # --- проверка ----------------------------------------------------------------
 
 

@@ -1,4 +1,4 @@
-from pdf2fb2.extract import BODY, HEADER, PAGENUM, Doc, extract, norm_key
+from pdf2fb2.extract import BODY, HEADER, PAGENUM, Doc, extract
 from pdf2fb2.pipeline import Job
 
 
@@ -43,10 +43,6 @@ def test_ids_unique_and_cache_roundtrip(book_pdf, tmp_path):
     assert isinstance(again, Doc)
     assert [ln.text for ln in again.lines] == [ln.text for ln in doc.lines]
     assert [ln.role for ln in again.lines] == [ln.role for ln in doc.lines]
-
-
-def test_norm_key():
-    assert norm_key("  Глава 12.  Итоги ") == norm_key("глава 3. итоги")
 
 
 def test_fix_meta_swapped_utf16():

@@ -1,14 +1,14 @@
 import pymupdf
 
 from pdf2fb2 import checks
-from pdf2fb2.book import NoteRef, Para, Section, Styled
+from pdf2fb2.book import NoteRef, Para, Section, Styled, inline_text
 from pdf2fb2.build import build
 from pdf2fb2.extract import extract
 from pdf2fb2.fb2 import validate, write
 
 
 def paras(sec: Section) -> list[str]:
-    return [checks._inline_text(p.inlines) for p in sec.content if isinstance(p, Para)]
+    return [inline_text(p.inlines) for p in sec.content if isinstance(p, Para)]
 
 
 def refs(p: Para) -> list[NoteRef]:
@@ -19,7 +19,7 @@ def test_structure_notes_and_checks(notes_pdf, tmp_path):
     doc = extract(notes_pdf)
     built = build(doc, notes_pdf)
     book = built.book
-    titles = [checks._inline_text(s.title[0].inlines) for s in book.sections]
+    titles = [inline_text(s.title[0].inlines) for s in book.sections]
     assert titles == ["Chapter One", "Chapter Two"]
     ch1 = paras(book.sections[0])
     # абзац через границу страницы, перенос «con-|tinues» склеен
@@ -137,7 +137,7 @@ def test_footnote_label_on_its_own_line(tmp_path):
     doc.save(pdf)
     ir = extract(pdf)
     built = build(ir, pdf)
-    notes = {n.label: checks._inline_text(n.content[0].inlines).strip() for n in built.book.notes}
+    notes = {n.label: inline_text(n.content[0].inlines).strip() for n in built.book.notes}
     assert notes == {"1": "Izvestia of the Odessa committee.", "2": "12 May."}, notes
     report = checks.run(ir, built.book, extra_dropped=built.dropped)
     assert status_of(report, "сноски") == checks.OK, report.markdown()
@@ -221,7 +221,7 @@ def test_subscript_is_sub_not_sup(tmp_path):
     report = checks.run(ir, built.book, extra_dropped=built.dropped)
     assert status_of(report, "покрытие слов") == checks.OK, report.markdown()
     styled = [
-        (x.style, checks._inline_text(x.children).strip())
+        (x.style, inline_text(x.children).strip())
         for s in built.book.sections
         for p in s.content
         for x in p.inlines

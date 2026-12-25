@@ -14,9 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pdf2fb2.book import Author, Book, Para, Text
-from pdf2fb2.checks import words
 from pdf2fb2.extract import BODY, Doc
 from pdf2fb2.llm import BudgetExceeded, Client, LLMError
+from pdf2fb2.text import words
 
 # жанры FB2 (подмножество, что встречается в наших книгах)
 GENRES = {

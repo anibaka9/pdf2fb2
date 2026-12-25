@@ -222,7 +222,8 @@ def _typo_pdf(tmp_path: Path) -> Path:
         big = "Greswell’s Fasti Temporis Catholici."
         pg.insert_text((40, y), big, fontsize=12, fontname="tiro")
         x = 40 + pymupdf.get_text_length(big + " ", "tiro", 12)
-        pg.insert_text((x, y), "4 vols. 8vo. £2 net. Tables and Introduction.", fontsize=10, fontname="tiro")
+        rest = "4 vols. 8vo. £2 net. Tables and Introduction."
+        pg.insert_text((x, y), rest, fontsize=10, fontname="tiro")
         y += 20
         for t in body_lines(k + 5, 4):
             pg.insert_text((40, y), t, fontsize=10, fontname="tiro")

@@ -956,9 +956,7 @@ def styled_groups(
     # продолжение со строчной кончается запятой или переносом — дальше идёт текст: это
     # строки выделенного абзаца, а не название
     groups = [
-        g
-        for g in groups
-        if not (id(g) in cont and re.search(r"[,;\-–—(]$", g[-1].text.strip()))
+        g for g in groups if not (id(g) in cont and re.search(r"[,;\-–—(]$", g[-1].text.strip()))
     ]
     return [g for g in groups if re.search(r"[^\W\d_]{2}", " ".join(r.text for r in g))]
 
@@ -966,9 +964,7 @@ def styled_groups(
 def _right_edge(r: Row, rows: list[Row]) -> float | None:
     """Правый край колонки ряда: самый частый правый край рядов, что перекрывают его по
     горизонтали (выключка по ширине), если таких рядов не меньше трёх."""
-    c = Counter(
-        round(o.x1) for o in rows if o is not r and min(o.x1, r.x1) - max(o.x0, r.x0) > 0
-    )
+    c = Counter(round(o.x1) for o in rows if o is not r and min(o.x1, r.x1) - max(o.x0, r.x0) > 0)
     edge = c.most_common(1)
     return float(edge[0][0]) if edge and edge[0][1] >= 3 else None
 

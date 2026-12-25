@@ -49,6 +49,37 @@ def test_vlm_joined_lines_no_duplicates():
     assert lines[2].text == "стараго короля и двухъ его сыновей."
 
 
+def test_lines_read_in_other_order():
+    # tesseract прочёл колонтитул после текста, VLM — первым; строки сводятся по сходству,
+    # а не по порядку, и плохой tesseract (дореформенный текст) строку не теряет
+    tess = [*TESS, TLine((150.0, 40, 250.0, 50), "ГЛАВА ПЕРВАЯ. 17")]
+    vlm = [
+        "ГЛАВА ПЕРВАЯ. 17",
+        "Въ 1817 году я былъ посланъ, вмѣстѣ съ",
+        "гр. Толстымъ, на границу для встрѣчи",
+        "стараго короля и двухъ его сыновей.",
+    ]
+    lines, st = merge_lines(0, tess, vlm)
+    assert [ln.text for ln in lines] == [*vlm[1:], vlm[0]]
+    assert st["tess_only"] == 0
+
+
+def test_margin_note_read_across_row():
+    # VLM прочёл помету на полях слева и строку текста одной строкой: помета уходит в свою
+    # строку tesseract и встаёт перед строкой текста, без повтора
+    tess = [
+        TLine((10.0, 100, 40.0, 112), "Весь этотв"),
+        TLine((50.0, 100, 350.0, 112), "Весь этотъ день прошелъ какъ нельзя лучше."),
+        TLine((50.0, 114, 350.0, 126), "Мы веселились какъ дѣти, Ася была мила."),
+    ]
+    vlm = [
+        "Весь этотъ Весь этотъ день прошелъ какъ нельзя лучше.",
+        "Мы веселились какъ дѣти, Ася была мила.",
+    ]
+    lines, _ = merge_lines(0, tess, vlm)
+    assert [ln.text for ln in lines] == ["Весь этотъ", *vlm[0].split(" ", 2)[2:], vlm[1]]
+
+
 def test_without_vlm_keeps_tesseract():
     lines, st = merge_lines(0, TESS, None)
     assert [ln.text for ln in lines] == [t.text for t in TESS]

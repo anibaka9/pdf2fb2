@@ -33,6 +33,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class NotCached(LLMError):
+    """Ответа нет в кэше, а вызов запрещён (`cache_only`)."""
+
+
 def _merge(a: dict, b: dict) -> dict:
     out = dict(a)
     for k, v in b.items():
@@ -128,8 +132,11 @@ class Client:
         prompt: str,
         system: str | None = None,
         images: list[bytes] | None = None,
+        cache_only: bool = False,
         **overrides,
     ) -> Reply:
+        """Ответ модели этапа `stage` (из кэша, если такой запрос уже был). `cache_only` —
+        только из кэша, иначе `NotCached`: так пересобирают оплаченное, не платя заново."""
         st = {**self.stage(stage), **overrides}
         content: str | list = prompt
         if images:
@@ -158,6 +165,8 @@ class Client:
         if cache.exists():
             d = json.loads(cache.read_text(encoding="utf-8"))
             return Reply(d["text"], 0.0, True, d.get("usage", {}))
+        if cache_only:
+            raise NotCached(f"нет в кэше (этап {stage})")
         if self.spent() >= self.budget:
             raise BudgetExceeded(
                 f"потрачено ${self.spent():.4f} из ${self.budget:.2f} — вызовы остановлены"

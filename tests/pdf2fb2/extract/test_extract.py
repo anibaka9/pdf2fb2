@@ -143,3 +143,35 @@ def test_ocr_cache_adds_only_missing_pages(book_pdf, tmp_path, monkeypatch):
     ]
     job.ocr(job.extract(), None, pages=[0, 1])
     assert len(calls) == 2  # всё из кэша
+
+
+def test_ocr_cache_of_old_merge_is_remerged(book_pdf, tmp_path, monkeypatch):
+    # кэш прежнего сведения строк с VLM: сводится заново только по кэшу моделей
+    # (cache_only), результат — в кэш нового сведения, распознавания заново нет
+    import pdf2fb2.pipeline as pl
+    from pdf2fb2.extract.ocr import MERGE_VERSION, OcrResult
+
+    calls: list[tuple[list[int], bool]] = []
+
+    def fake(doc, src, client, progress=None, pages=None, cache_only=False):
+        calls.append((list(pages), cache_only))
+        for p in pages:
+            doc.pages[p].ocr = "vlm"
+        return OcrResult(pages=list(pages))
+
+    monkeypatch.setattr(pl, "ocr_doc", fake)
+    monkeypatch.setattr(pl, "pages_to_ocr", lambda doc: [0])
+    job = Job(book_pdf, tmp_path / "work")
+    doc = job.extract()
+    doc.pages[0].ocr = "vlm"
+    (job.dir / "ocr").mkdir()
+    old = job.path("ocr", f"ir.v{EXTRACT_VERSION}.vlm.json")
+    doc.save(old)
+    check = '{"name": "распознавание", "status": "ok", "summary": "1 стр.", "details": []}'
+    old.with_suffix(".check.json").write_text(check, encoding="utf-8")
+    _, got = job.ocr(job.extract(), object())
+    assert calls == [([0], True)] and got.summary == "1 стр."
+    new = job.path("ocr", f"ir.v{EXTRACT_VERSION}.m{MERGE_VERSION}.vlm.json")
+    assert new.exists() and new.with_suffix(".check.json").exists()
+    job.ocr(job.extract(), object())
+    assert len(calls) == 1  # дальше — из нового кэша

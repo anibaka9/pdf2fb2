@@ -18,7 +18,7 @@
 | `synthetic/` | [синтетика](../guides/synthetic.md): 16 PDF из известного текста | как угодно |
 | `holdout/`, `holdout2/`, `holdout3/` | бывшие невиденные | засвечены |
 | `holdout4/`, holdout5 | бывшие невиденные, PDF переложены в `samples/auto/` | засвечены |
-| `holdout6/` | [отложенный](../guides/holdout.md): 24 PDF | **нет** — только сводка `pdf2fb2-lab holdout` |
+| `holdout6/` | [отложенный](../guides/holdout.md): 23 PDF (было 24; переведённые в рабочий набор — поле `moved` манифеста, [0063](../decisions/0063-unrotate-pages.md)) | **нет** — только сводка `pdf2fb2-lab holdout` |
 | `review/<задание>/` | задания вычитки (`review-1`, `bryant-1`): замечания, ответы, слой судьи | да |
 | `judge/` | прогоны и замеры судьи, разметка judge-2 | служебное |
 | `bench-runs/` | итоги `bench`, `mutate`, `holdout`; общий кэш этапов `work/` | служебное |

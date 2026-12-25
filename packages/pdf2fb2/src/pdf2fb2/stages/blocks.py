@@ -533,6 +533,8 @@ def crop(pdf, b: Block, dpi: int = 72) -> bytes | None:
     y0 = max(0, min(ln.bbox[1] for ln in same) - 60)
     y1 = min(page.rect.height, max(ln.bbox[3] for ln in same) + 60)
     clip = pymupdf.Rect(0, y0, page.rect.width, y1)
+    if clip.height < 1:  # строки за краем страницы (кривой PDF) — образец без картинки
+        return None
     return page.get_pixmap(dpi=dpi, clip=clip).tobytes("png")
 
 

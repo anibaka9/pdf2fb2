@@ -26,6 +26,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.18",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-xdist>=3.9.0",
@@ -53,3 +54,61 @@ markers = [
     "slow: полный convert, bench, mutate, holdout — сквозные прогоны",
 ]
 
+
+# Слои кода и запрет лаборатории (этап 24h, решение 0061). Проверка — `uv run lint-imports`
+# (хук pre-commit, значит и ./check). Слои сверху вниз: верхний может импортировать нижние,
+# нижний верхние — нет; `|` в строке — независимые соседи (друг друга не импортируют).
+# Модули вне списка (`lab`, корневой `pdf2fb2/__init__.py`) слоями не проверяются.
+[tool.importlinter]
+root_package = "pdf2fb2"
+
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "Слои: cli > service > client > pipeline > stages > build|extract|output > checks > llm > model > text"
+type = "layers"
+layers = [
+    "pdf2fb2.cli",
+    "pdf2fb2.service",
+    "pdf2fb2.client",
+    "pdf2fb2.pipeline",
+    "pdf2fb2.stages",
+    "pdf2fb2.build | pdf2fb2.extract | pdf2fb2.output",
+    "pdf2fb2.checks",
+    "pdf2fb2.llm",
+    "pdf2fb2.model",
+    "pdf2fb2.text",
+]
+# Исключения — импорты вверх, которые переносом кода не убрать без правки логики
+# (причины — в решении 0061). Все они внутри функций.
+ignored_imports = [
+    # проверка оглавления ищет пункт в тексте так же, как сборка ищет заголовок
+    "pdf2fb2.checks.outline -> pdf2fb2.build.headings",
+    # проверка «FB2 по схеме» — схема и запись FB2 живут в output
+    "pdf2fb2.checks.report -> pdf2fb2.output.fb2",
+    # свидетель полноты распознаёт страницу тем же tesseract, что и OCR
+    "pdf2fb2.checks.witness -> pdf2fb2.extract.ocr",
+    # сборка раскладывает виды блоков структурами и правилами этапа blocks
+    "pdf2fb2.build.rules -> pdf2fb2.stages.blocks",
+]
+
+[[tool.importlinter.contracts]]
+id = "no-lab"
+name = "Конвейер и сервис не импортируют лабораторию"
+type = "forbidden"
+source_modules = [
+    "pdf2fb2.cli",
+    "pdf2fb2.service",
+    "pdf2fb2.client",
+    "pdf2fb2.pipeline",
+    "pdf2fb2.stages",
+    "pdf2fb2.build",
+    "pdf2fb2.extract",
+    "pdf2fb2.output",
+    "pdf2fb2.checks",
+    "pdf2fb2.llm",
+    "pdf2fb2.model",
+    "pdf2fb2.text",
+]
+forbidden_modules = ["pdf2fb2.lab"]
+# команды лаборатории пока живут в общем CLI — до отдельного пакета (этап 24i)
+ignored_imports = ["pdf2fb2.cli -> pdf2fb2.lab.**"]

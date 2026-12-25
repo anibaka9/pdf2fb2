@@ -6,8 +6,9 @@
 #   ./check --base REF сравнивать не с origin/main, а с REF
 #
 # Что гоняется:
-#   lint   — pre-commit run --all-files (ruff check, ruff format --check); всегда, кроме
-#            случая «изменений нет вовсе»;
+#   lint   — pre-commit run --all-files (ruff check, ruff format --check, import-linter —
+#            слои кода, этап 24h); всегда, кроме случая «изменений нет вовсе» (и при
+#            изменениях только в документах: контракт проверяется за секунду);
 #   tests  — изменились только docs/** и *.md → без тестов;
 #            код, тесты, pyproject.toml, uv.lock или что-то ещё → быстрые тесты ($PYTEST_FAST);
 #            --full → все тесты ($PYTEST_FULL).
@@ -26,7 +27,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --full) full=1 ;;
         --base) shift; base="${1:?--base: нужна ссылка}" ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "check: непонятный аргумент: $1 (см. ./check --help)" >&2; exit 2 ;;
     esac
     shift

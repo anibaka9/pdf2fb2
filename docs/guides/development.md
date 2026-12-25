@@ -4,12 +4,14 @@
 
 ```sh
 uv sync
-uv run pre-commit install   # хуки на коммит: ruff check, ruff format --check
+uv run pre-commit install   # хуки на коммит: ruff check, ruff format --check, import-linter
 ./check                      # по изменениям относительно origin/main: документы — без тестов, код — быстрые тесты
 ./check --full               # всё — перед PR; итог в конце — для описания PR
 ```
 
 Тесты по отдельности — `uv run pytest`: по умолчанию без маркеров `slow` (сквозные `convert`, bench, mutate, holdout) и `layout` (настоящая модель разметки); все — `uv run pytest -m ""`, параллельно — `-n 2` (pytest-xdist). Тестам без `layout`/`slow` разметка страниц подменена пустой, с ними — настоящая модель с кэшем по хэшу страницы (`tests/conftest.py`); тест, которому важны области страницы, помечается `@pytest.mark.layout`. `tesseract` и `browser` — тесты, которым нужны tesseract или playwright с chromium: без них пропускаются. Почему так — [решение 0056](../decisions/0056-fast-tests.md).
+
+Слои кода проверяет import-linter (`uv run lint-imports`, хук pre-commit, значит и `./check`): контракты `layers` и `no-lab` — в `[tool.importlinter]` в `pyproject.toml`. Новый модуль верхнего уровня `pdf2fb2` нужно вписать в оба контракта (иначе упадёт `tests/test_import_contracts.py`); импорт вверх по слоям — переносом кода в нижний слой или исключением `ignored_imports` с причиной. Слои и исключения — [решение 0061](../decisions/0061-import-linter.md).
 
 Для вызова моделей нужен ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key`; без ключа работает `--no-llm`. Модели по этапам и бюджет задаются в `src/pdf2fb2/llm/config.toml`. Образцы PDF — в `~/books/samples` на сервере, не в git.
 

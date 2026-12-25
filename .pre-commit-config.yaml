@@ -16,3 +16,13 @@ repos:
         language: system
         types_or: [python, pyi]
         require_serial: true
+      # Слои кода и запрет лаборатории — контракты [tool.importlinter] в pyproject.toml
+      # (этап 24h, docs/decisions/0061-import-linter.md). Смотрит весь пакет сразу, поэтому
+      # без списка файлов; при коммите — только если тронуты src/ или pyproject.toml.
+      - id: import-linter
+        name: import-linter (слои, без лаборатории)
+        entry: uv run --frozen lint-imports
+        language: system
+        files: ^(src/|pyproject\.toml$)
+        pass_filenames: false
+        require_serial: true

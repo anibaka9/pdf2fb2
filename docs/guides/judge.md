@@ -1,5 +1,12 @@
 # Визуальный судья
 
-*Перенесено дословно из `README.md`, раздел «Разработка» (2026-12-25, этап 24k).*
+Модель сравнивает картинку страницы PDF с тем же местом книги и называет беды классами каталога дефектов; цитаты находок сверяет код. Инструмент лаборатории, в конвейер не входит; ~$0.005 за страницу. Как работает и насколько ему верить — [отчёт](../reports/2026-12-24-visual-judge.md), итог — [`quality.md`](../explanation/quality.md); каким классам верить — поле `judge` каталога ([`defects.md`](../reference/defects.md)).
 
-**Визуальный судья** ([`docs/reports/2026-12-24-visual-judge.md`](../reports/2026-12-24-visual-judge.md); инструмент лаборатории, не конвейера): `uv sync` (ставит и пакет лаборатории с Playwright; браузер — `uv run playwright install chromium`), затем `uv run pdf2fb2-lab judge книга.pdf --fb2 книга.fb2 --pages 3,10-12 [--images папка] [--json итог.json]` — модель (`[stages.judge]`, gemini-3.8-flash) сравнивает страницу PDF с тем же местом книги и называет беды классами каталога, цитаты сверяет код; ~$0.005 за страницу. Замер судьи — `pdf2fb2_lab.judgeeval`, чему верить по классу — поле `judge` в `pdf2fb2_lab/defects.toml`.
+Нужен браузер: `uv run playwright install chromium` (сам Playwright ставит `uv sync`).
+
+```sh
+uv run pdf2fb2-lab judge книга.pdf --fb2 книга.fb2 --pages 3,10-12
+uv run pdf2fb2-lab judge книга.pdf --pages 5 --images папка --json итог.json   # сохранить пары картинок и вердикты
+```
+
+Модель — `[stages.judge]` конфига ([`config.md`](../reference/config.md)), `--model` — другая на один прогон. Замер судьи против разметки — `pdf2fb2_lab.judgeeval`. Судья на книгах вычитки — слоем в просмотре ([вычитка](review.md)).

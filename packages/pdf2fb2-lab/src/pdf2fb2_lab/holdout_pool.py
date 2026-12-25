@@ -65,6 +65,9 @@ QUOTA = {
 }
 MAX_PAGES = 1000
 MAX_NOLAYER_PAGES = 120  # скан без слоя распознаёт VLM (~$0.0008/стр.) — бюджет шага
+# с 23c VLM распознаёт и скан с чужим плохим слоем (0066): для holdout7 тот же потолок —
+# на страницы, которые конвейер отдаст VLM (`ocrcount`, счётчик без чтения)
+WORK = Path("~/books/bench-runs/work").expanduser()
 GOLD_POOLS = ("gutenberg", "arxiv", "wikisource")
 # уже в рабочем, справочном и прежних отложенных наборах (плюс сверка по sha256 всех PDF)
 GUT_SKIP = {17161, 19153, 19237, 25623, 26373, 36227, 39273, 39573, 69914, 7825}
@@ -635,6 +638,8 @@ def openstax(n):
 def cands(pool):
     p = POOL / f"{pool}.jsonl"
     rows = [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+    q = POOL / f"{pool}.ocr.json"  # нет файла (holdout6) — отсев как прежде
+    ocr = json.loads(q.read_text()) if q.exists() else {}
     out = []
     for r in rows:
         pr = r.get("profile")
@@ -642,8 +647,37 @@ def cands(pool):
             continue
         if pr["scan"] == "nolayer" and pr["pages"] > MAX_NOLAYER_PAGES:
             continue
+        if ocr.get(r["id"], 0) > MAX_NOLAYER_PAGES:
+            continue
         out.append(r)
     return out
+
+
+def ocrcount(pool):
+    """Сколько страниц каждого кандидата-скана конвейер отдаст VLM: сканы без слоя
+    (`pages_to_ocr`) и страницы чужого плохого слоя (`foreign_layer`, tesseract выборки).
+    Только счётчики — в `_pool/<pool>.ocr.json`; `cands` отсеивает больше MAX_NOLAYER_PAGES.
+    Извлечение — в общий кэш этапов (`WORK`), тяжёлое: запускать под общей блокировкой."""
+    from pdf2fb2.extract.ocr import pages_to_ocr
+    from pdf2fb2.pipeline import Job
+
+    p = POOL / f"{pool}.ocr.json"
+    got = json.loads(p.read_text()) if p.exists() else {}
+    rows = [json.loads(x) for x in (POOL / f"{pool}.jsonl").read_text().splitlines()]
+    for r in rows:
+        pr = r.get("profile") or {}
+        if r["id"] in got or r.get("error") or r.get("dup") or pr.get("scan") == "no":
+            continue
+        if not 4 <= pr.get("pages", 0) <= MAX_PAGES:
+            continue
+        job = Job(ROOT / r["pdf"], WORK)
+        doc = job.extract()
+        lc = job.layer(doc)
+        got[r["id"]] = len(set(pages_to_ocr(doc)) | set(lc.pages))
+        print(
+            pool, r["id"], "стр.", len(doc.pages), "в VLM", got[r["id"]], lc.agreement, flush=True
+        )
+        p.write_text(json.dumps(got, indent=1))
 
 
 def stratum(r):
@@ -820,7 +854,7 @@ if __name__ == "__main__":
         globals()[cmd](int(args[0]))
     elif cmd == "cut":
         cut(args[0], args[1], int(args[2]), int(args[3]))
-    elif cmd in ("select", "wsgold"):
+    elif cmd in ("select", "wsgold", "ocrcount"):
         globals()[cmd](args[0])
     elif cmd == "wsparse":  # папка с gold.wiki и index.json: эталон заново, без {{ВАР}}
         wsparse(Path(args[0]).expanduser())

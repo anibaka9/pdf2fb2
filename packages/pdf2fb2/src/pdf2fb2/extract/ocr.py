@@ -121,7 +121,7 @@ def foreign_layer(doc: Doc, pdf_path: Path, cache: Path | None = None) -> LayerC
     совпадение слов (медиана, меньшая из двух долей) ниже LAYER_BAD — все такие страницы
     распознаются заново. tesseract тот же, что у свидетеля «сверка с картинкой», и кэш
     общий (`cache` — папка свидетеля): страницы выборки не распознаются дважды."""
-    from pdf2fb2.checks.witness import share, norm_words, tess_pages
+    from pdf2fb2.checks.witness import norm_words, share, tess_pages
 
     cand = layer_scan_pages(doc)
     lines = doc.page_lines()

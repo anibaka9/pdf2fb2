@@ -108,3 +108,32 @@ def test_repair_cached_ir_is_idempotent(tmp_path):
     assert glyphs.repair(doc, pdf) > 0
     assert "".join(ln.text for ln in doc.lines).strip() == "012 ад ∑(ℝ"
     assert glyphs.repair(doc, pdf) == 0
+
+
+def test_escaped_glyph_names(tmp_path):
+    """Имя в /Differences с экранированием `#XX` (`a#2Esc` = `a.sc`) раньше роняло извлечение:
+    `pymupdf.unescape` не существует (holdout7, 💥 после 23f)."""
+    assert glyphs.pdf_name("a#2Esc") == "a.sc"
+    assert glyphs.pdf_name("one#2eoldstyle") == "one.oldstyle"
+    assert glyphs.pdf_name("plain") == "plain"
+    global DIFFERENCES
+    old = DIFFERENCES
+    DIFFERENCES = "97 /a#2Esc /b#2Esc"
+    try:
+        pdf = tmp_path / "esc.pdf"
+        _pdf(pdf, b"ab")
+        assert "".join(ln.text for ln in extract(pdf).lines).strip() == "ab"
+    finally:
+        DIFFERENCES = old
+
+
+def test_glyph_repair_failure_keeps_page(tmp_path, monkeypatch):
+    pdf = tmp_path / "glyphs.pdf"
+    _pdf(pdf, b"012 AB abc")
+
+    def boom(*a, **k):
+        raise RuntimeError("сбой")
+
+    monkeypatch.setattr(glyphs, "fix_page", boom)
+    doc = extract(pdf)  # не падает: страница остаётся с квадратиками
+    assert any("\ufffd" in ln.text for ln in doc.lines)

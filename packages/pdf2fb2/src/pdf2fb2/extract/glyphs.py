@@ -21,12 +21,15 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import pymupdf
+
+log = logging.getLogger(__name__)
 
 FFFD = "\ufffd"
 FLAGS = pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP
@@ -237,6 +240,13 @@ class Font:
         return self.names.get(code, "")
 
 
+def pdf_name(raw: str) -> str:
+    """Имя PDF без экранирования: `#XX` — байт XX (ISO 32000, 7.3.5): `a#2Esc` → `a.sc`."""
+    if "#" not in raw:
+        return raw
+    return re.sub(r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), raw)
+
+
 def _differences(doc: pymupdf.Document, xref: int) -> dict[int, str]:
     kind, val = doc.xref_get_key(xref, "Encoding")
     if kind == "xref":
@@ -252,7 +262,7 @@ def _differences(doc: pymupdf.Document, xref: int) -> dict[int, str]:
     code = 0
     for tok in re.findall(r"/[^\s/\[\]<>()]+|\d+", val):
         if tok[0] == "/":
-            out[code] = pymupdf.unescape(tok[1:]) if "#" in tok else tok[1:]
+            out[code] = pdf_name(tok[1:])
             code += 1
         else:
             code = int(tok)
@@ -501,7 +511,11 @@ def fix_spans(
     cache = {} if cache is None else cache
     changed = 0
     for pno, lines in pages.items():
-        fixes = fix_page(pdf, pno, cache)
+        try:
+            fixes = fix_page(pdf, pno, cache)
+        except Exception:  # noqa: BLE001 — починка символов не должна ронять книгу: страница как есть
+            log.warning("символы стр. %d не починены", pno + 1, exc_info=True)
+            continue
         if not fixes:
             continue
         for ln in lines:

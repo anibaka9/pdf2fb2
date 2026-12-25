@@ -17,7 +17,18 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from pdf2fb2.llm.client import BudgetExceeded, Client, LLMError
-from pdf2fb2.model.book import Book, Cite, Image, Inline, Para, Section, Styled, Text, inline_text
+from pdf2fb2.model.book import (
+    Book,
+    Cite,
+    Image,
+    Inline,
+    Para,
+    Section,
+    Styled,
+    Table,
+    Text,
+    inline_text,
+)
 from pdf2fb2.model.ir import Tick
 
 BATCH = 60  # вопросов в одном вызове
@@ -77,8 +88,9 @@ def _pairs(book: Book) -> list[tuple[list, int]]:
 
 
 def _lift_images(book: Book) -> int:
-    """Рисунок, вставший посреди абзаца (абзац перешёл на страницу, где вверху рисунок, или
-    обтекает его), — за конец абзаца: A «…пре-» [рис.] B «образовании…» → A B [рис.].
+    """Рисунок или таблица, вставшие посреди абзаца (абзац перешёл на страницу или в колонку,
+    где вверху рисунок, или обтекает его), — за конец абзаца: A «…пре-» [рис.] B «образовании…»
+    → A B [рис.].
     Формулу переносим, только если она разрезала слово: «получаем [формула] где…» — так и надо."""
     moved = 0
 
@@ -92,7 +104,7 @@ def _lift_images(book: Book) -> int:
                 walk(b)
             elif isinstance(b, Para) and _broken(b):
                 j = i + 1
-                while j < len(c) and isinstance(c[j], Image):
+                while j < len(c) and isinstance(c[j], (Image, Table)):
                     j += 1
                 nxt = c[j] if j < len(c) else None
                 if (
@@ -104,7 +116,7 @@ def _lift_images(book: Book) -> int:
                 ):
                     imgs = c[i + 1 : j]
                     cut_word = inline_text(b.inlines).rstrip().endswith("-")
-                    if cut_word or not any(x.formula for x in imgs):  # type: ignore[union-attr]
+                    if cut_word or not any(getattr(x, "formula", False) for x in imgs):
                         c[i + 1 : j + 1] = [nxt, *imgs]
                         moved += len(imgs)
             i += 1

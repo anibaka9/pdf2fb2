@@ -61,6 +61,8 @@ class Item:
     last: Line | None = None
     line_x0: float | None = None  # левый край видимой строки, частью которой была `last`
     bullet_x: float | None = None
+    # рисунок или таблица: края по горизонтали — встать в поток перед строкой своей колонки
+    x_span: tuple[float, float] | None = None
 
 
 @dataclass
@@ -160,6 +162,7 @@ def build(
         forms, form_lines = _formulas(pno, flow, ctx, headings)
         figs += forms
         flow = [ln for ln in flow if ln.id not in form_lines]
+        _count_layout_as_text(pno, lines, flow, ctx)
         if not flow and not figs and doc.pages[pno].images and not doc.pages[pno].scanned:
             figs = [_page_image(pno, ctx)]  # страница-картинка (обложка, вклейка)
         margin = _page_margins(pno, flow, ctx)
@@ -174,7 +177,7 @@ def build(
                 items.append(synth.pop(0)[1])
                 emitted.add(id(items[-1]))
                 open_para = None
-            while pending and pending[0][0] <= ln.bbox[1]:
+            while pending and pending[0][0] <= ln.bbox[1] and _beside(pending[0][1], ln, flow):
                 items.append(pending.pop(0)[1])
                 open_para = None
             h = headings.get(ln.id)
@@ -987,6 +990,65 @@ def _page_image(pno: int, ctx: Ctx) -> tuple[float, Item]:
     return (0.0, Item("image", [], image=Image(bid, sources=[f"img:p{pno}"])))
 
 
+def _beside(it: Item, ln: Line, flow: list[Line]) -> bool:
+    """Рисунок или таблица встаёт перед строкой своей колонки: в две колонки таблица правой
+    колонки иначе разрежет абзац левой (синтетика syn-en-twocol). Если ниже рисунка нет ни
+    одной строки его колонки — как раньше, по высоте."""
+    if it.x_span is None:
+        return True
+    x0, x1 = it.x_span
+
+    def over(x: Line) -> bool:
+        return min(x1, x.bbox[2]) - max(x0, x.bbox[0]) > 0
+
+    return over(ln) or not any(over(x) and x.bbox[1] >= ln.bbox[1] for x in flow)
+
+
+def _region_lines(r: tuple, lines: list[Line]) -> list[Line]:
+    """Строки, центр которых — в области `r` модели разметки."""
+    out = []
+    for ln in lines:
+        cx, cy = (ln.bbox[0] + ln.bbox[2]) / 2, (ln.bbox[1] + ln.bbox[3]) / 2
+        if r[0] - 2 <= cx <= r[2] + 2 and r[1] - 2 <= cy <= r[3] + 2:
+            out.append(ln)
+    return out
+
+
+def _count_layout_as_text(pno: int, lines: list[Line], flow: list[Line], ctx: Ctx) -> None:
+    """Счётчик для замеров (этап 23e): области «таблица» и «рисунок» модели разметки, чьи
+    строки (больше половины) остались абзацами — рисунок или таблица стали строками текста."""
+    page = ctx.doc.pages[pno]
+    if page.scanned:
+        return
+    left = {ln.id for ln in flow}
+    for r in page.layout:
+        if r[4] not in ("table", "picture"):
+            continue
+        got = _region_lines(r, lines)
+        if len(got) < 3:
+            continue
+        ctx.stats[f"layout_{r[4]}s"] += 1
+        if sum(ln.id in left for ln in got) > len(got) / 2:
+            ctx.stats[f"layout_{r[4]}s_as_text"] += 1
+
+
+def _share(a: pymupdf.Rect, b: pymupdf.Rect) -> float:
+    """Доля меньшего из прямоугольников, накрытая пересечением."""
+    small = min(a.get_area(), b.get_area())
+    return (a & b).get_area() / small if small > 0 else 0.0
+
+
+def _prose(inside: list[Line], headings: dict[str, Item]) -> bool:
+    """В области — текст книги, а не подписи: заголовок, строка длиннее 60 знаков или три
+    строки длиннее 40. Подписи рисунков и ячейки таблиц короче (Брайант, рис. 1.13: 27 знаков)."""
+    lens = [len(ln.text.strip()) for ln in inside]
+    return (
+        any(ln.id in headings for ln in inside)
+        or any(n > 60 for n in lens)
+        or sum(n > 40 for n in lens) >= 3
+    )
+
+
 # столько длинных строк поверх картинки — это текст на фоне, а не подписи рисунка
 TEXT_OVER_IMAGE = 8
 
@@ -1035,7 +1097,18 @@ def _figures(
             ctx.stats["background_images"] += 1
             continue
         rects.append(r)
+    # области «рисунок» модели разметки — довод за рисунок, даже если подписи набраны шрифтом и
+    # кеглем текста (Брайант, рис. 1.13) или оси графика — основным шрифтом (Гринстед, рис. 7.7)
+    # разметку распознанной страницы считали по старому слою (чужой OCR) — строкам своего
+    # распознавания она не соответствует
+    pics = [] if page.ocr else [pymupdf.Rect(x[:4]) for x in page.layout if x[4] == "picture"]
+    sure: list[pymupdf.Rect] = []  # рисунки с доводом разметки: проверка фона им не нужна
     for r in (pymupdf.Rect(f) for f in page.figures):
+        pic = next((p for p in pics if _share(r, p) > 0.5), None)
+        if pic is not None and not _prose(inside_of(r | pic), headings):
+            rects.append(r | pic)
+            sure.append(r | pic)
+            continue
         inside = inside_of(r)
         if background(inside):
             continue
@@ -1046,6 +1119,21 @@ def _figures(
             if avg > 30 or foreign / total < 0.5 or any(_is_code(ln) for ln in inside):
                 continue  # врезка, таблица или код в рамке — остаётся текстом
         rects.append(r)
+    # рисунок без скопления путей (мало линий, таблица-рисунок): только разметка и короткие
+    # строки внутри, мельче основного текста, — подписи, а не текст (титул крупным кеглем
+    # разметка тоже зовёт рисунком)
+    for p in pics:
+        if any(p.intersects(r) for r in rects):
+            continue
+        inside = inside_of(p)
+        if (
+            len(inside) >= 2
+            and not _prose(inside, headings)
+            and statistics.median(ln.size for ln in inside) < ctx.body_size - 0.3
+        ):
+            rects.append(p)
+            sure.append(p)
+            ctx.stats["layout_figures"] += 1
     # слить пересекающиеся
     merged: list[pymupdf.Rect] = []
     for r in sorted(rects, key=lambda x: x.y0):
@@ -1057,7 +1145,10 @@ def _figures(
             merged.append(pymupdf.Rect(r))
     pad = 0.8 * ctx.body_size
     for r in merged:
-        if background(inside_of(r)) and not (page.ocr and pno == 0):
+        if any(r.contains(x) for x in sure):
+            if _prose(inside_of(r), headings):
+                continue  # слияние накрыло текст — не рисунок
+        elif background(inside_of(r)) and not (page.ocr and pno == 0):
             continue  # слияние накрыло текст — не рисунок
         # подписи осей и точек («y», «O», «x₀») торчат за рамку путей — забрать их
         for ln in lines:
@@ -1071,7 +1162,7 @@ def _figures(
         bid = _render(pno, r, ctx)
         ctx.stats["figures"] += 1
         img = Image(bid, sources=inside or [f"img:p{pno}:{round(r.y0)}"])
-        out.append((r.y0, Item("image", inside, image=img)))
+        out.append((r.y0, Item("image", inside, image=img, x_span=(r.x0, r.x1))))
     return out, taken
 
 
@@ -1089,6 +1180,29 @@ def _bands(lines: list[Line]) -> list[list[Line]]:
     return out
 
 
+def _band_text(b: list[Line]) -> str:
+    return " ".join(ln.text.strip() for ln in sorted(b, key=lambda x: x.bbox[0])).strip()
+
+
+def _continues_cell(prev: str, nxt: str) -> bool:
+    """Следующая строка ячейки продолжает текст предыдущей: перенос слова или строчная буква."""
+    return bool(prev and nxt) and (prev.endswith(("-", "­")) or nxt[0].islower())
+
+
+def _wrapped(bands: list[list[list[Line]]]) -> bool:
+    """Строки внутри ячеек — переносы текста (ряд таблицы с линейками, где ячейка в несколько
+    строк), а не несколько рядов booktabs: хотя бы половина переходов между строками ячеек —
+    продолжение («Аппаратное / прерывание», «несколь- / ких»). У рядов booktabs строки ячейки —
+    отдельные значения: числа, имена с заглавной."""
+    moves = cont = 0
+    for b in bands:
+        texts = [_band_text(x) for x in b]
+        for prev, nxt in zip(texts, texts[1:], strict=False):
+            moves += 1
+            cont += _continues_cell(prev, nxt)
+    return moves > 0 and cont >= moves / 2
+
+
 def _split_row(cr: list[list[Line]]) -> list[list[list[Line]]]:
     """Ряд без внутренних линеек: если у большинства ячеек одинаково K строк по высоте (K > 1),
     это K рядов — строки раскладываются по полосам опорной ячейки (по наибольшему перекрытию)."""
@@ -1099,6 +1213,8 @@ def _split_row(cr: list[list[Line]]) -> list[list[list[Line]]]:
     k, n = counts.most_common(1)[0]
     if k < 2 or n < 2 or n < 0.6 * sum(counts.values()):
         return [cr]
+    if _wrapped(bands):
+        return [cr]  # строки ячеек — перенос текста одной ячейки, а не ряды
     ref = next(b for b in bands if len(b) == k)
     ys = [(min(ln.bbox[1] for ln in b), max(ln.bbox[3] for ln in b)) for b in ref]
     out: list[list[list[Line]]] = [[[] for _ in cr] for _ in range(k)]
@@ -1110,12 +1226,11 @@ def _split_row(cr: list[list[Line]]) -> list[list[list[Line]]]:
 
 
 def _cell_inlines(lines: list[Line], pno: int, ctx: Ctx) -> list[Inline]:
-    out: list[Inline] = []
+    """Текст ячейки: строки по порядку, переносы слов — как в абзацах. Меток сносок не ищем."""
+    it = Item("para")
     for ln in sorted(lines, key=lambda x: (round(x.bbox[1]), x.bbox[0])):
-        if out:
-            out.append(Text(" "))
-        out += _line_inlines(ln, pno, {}, ctx)  # меток сносок в ячейках не ищем
-    return _merge(out)
+        _append_line(it, ln, pno, {}, ctx)
+    return it.inlines
 
 
 def _tables(
@@ -1126,14 +1241,17 @@ def _tables(
     Не сошлось (строка вне ячеек, длинный текст — врезка в рамке) — оставляем как было."""
     out: list[tuple[float, Item]] = []
     taken: set[str] = set()
+    done: list = []  # рамки разобранных таблиц с линейками
     for t in ctx.doc.pages[pno].tables:
         box = pymupdf.Rect(t["bbox"])
+        # рамка строки выше букв: у краёв таблицы она выходит за линейку на 2–3 pt (Брайант)
+        loose = box + (0, -3, 0, 3)
         inside = [
             ln
             for ln in lines
             if ln.id not in taken
-            and box.contains(pymupdf.Rect(ln.bbox).tl + (1, 1))
-            and box.contains(pymupdf.Rect(ln.bbox).br - (1, 1))
+            and loose.contains(pymupdf.Rect(ln.bbox).tl + (1, 1))
+            and loose.contains(pymupdf.Rect(ln.bbox).br - (1, 1))
         ]
         if not inside or any(ln.id in headings for ln in inside):
             continue
@@ -1174,8 +1292,112 @@ def _tables(
         src = [ln.id for ln in sorted(inside, key=lambda x: (x.bbox[1], x.bbox[0]))]
         taken.update(src)
         ctx.stats["tables"] += 1
-        out.append((box.y0, Item("table", src, table=Table(rows, src))))
+        out.append((box.y0, Item("table", src, table=Table(rows, src), x_span=(box.x0, box.x1))))
+        done.append(t["bbox"])
+    page = ctx.doc.pages[pno]
+    found = [pymupdf.Rect(t["bbox"]) for t in page.tables if t["bbox"] in done]
+    for reg in page.layout:
+        if reg[4] != "table" or page.scanned or page.ocr:
+            continue
+        box = pymupdf.Rect(reg[:4])
+        if any(_share(box, f) > 0.5 for f in found):
+            continue  # таблица с линейками на этом месте уже разобрана выше
+        inside = [ln for ln in _region_lines(reg, lines) if ln.id not in taken]
+        dump = [ln for ln in inside if _dump_line(ln)]
+        if len(dump) >= 3 and len(dump) >= 0.7 * len(inside):
+            inside = dump  # столбцы моноширинного дампа: подпись над ним остаётся текстом
+            grid = None
+        elif len(inside) < 3 or _prose(inside, headings):
+            continue
+        else:
+            grid = _grid(inside)
+        src = [ln.id for ln in sorted(inside, key=lambda x: (x.bbox[1], x.bbox[0]))]
+        if grid is not None:
+            rows = [
+                [Cell(_cell_inlines(c, pno, ctx), sources=[ln.id for ln in c]) for c in row]
+                for row in grid
+            ]
+            ctx.stats["tables_layout"] += 1
+            out.append(
+                (box.y0, Item("table", src, table=Table(rows, src), x_span=(box.x0, box.x1)))
+            )
+        else:  # сетка не сошлась: лучше картинка области, чем каша строк
+            r = pymupdf.Rect(box)
+            for ln in inside:
+                r.include_rect(pymupdf.Rect(ln.bbox))
+            bid = _render(pno, r + (-2, -2, 2, 2), ctx)
+            ctx.stats["tables_as_image"] += 1
+            img = Image(bid, sources=src)
+            out.append((box.y0, Item("image", src, image=img, x_span=(r.x0, r.x1))))
+        taken.update(src)
     return out, taken
+
+
+def _dump_line(ln: Line) -> bool:
+    """Строка моноширинного дампа, где смысл — в столбцах: много коротких значений через
+    несколько пробелов (Брайант, листинг 1.2: символы файла над их кодами ASCII). Абзацем
+    столбцы теряются, поэтому такой блок идёт картинкой."""
+    toks = ln.text.split()
+    return (
+        ln.spans[0].mono
+        and len(toks) >= 10
+        and statistics.mean(len(t) for t in toks) <= 3
+        and "   " in ln.text
+    )
+
+
+def _columns(lines: list[Line], gap: float) -> list[tuple[float, float]]:
+    """Столбцы: горизонтальные промежутки, которые не пересекает ни одна строка."""
+    cols: list[list[float]] = []
+    for a, b in sorted((ln.bbox[0], ln.bbox[2]) for ln in lines):
+        if cols and a < cols[-1][1] + gap:
+            cols[-1][1] = max(cols[-1][1], b)
+        else:
+            cols.append([a, b])
+    return [(a, b) for a, b in cols]
+
+
+def _grid(lines: list[Line]) -> list[list[list[Line]]] | None:
+    """Таблица без линеек из геометрии строк (область «таблица» модели разметки): ряды — полосы
+    по высоте, столбцы — просветы, которые не пересекает ни одна строка (шапку, накрывшую
+    просвет, не считаем). Строка ячейки, продолжающая текст строки над ней (строчная буква,
+    перенос), — тот же ряд. Не сошлось — None (тогда область идёт картинкой)."""
+    em = statistics.median(ln.size for ln in lines)
+    bands = _bands(lines)
+    cols = _columns(lines, 0.5 * em)
+    if len(cols) < 2 and len(bands) > 2:
+        cols = _columns([ln for b in bands[1:] for ln in b], 0.5 * em)  # шапка через столбцы
+    if not 2 <= len(cols) <= 12:
+        return None
+    rows: list[list[list[Line]]] = []
+    for b in bands:
+        row: list[list[Line]] = [[] for _ in cols]
+        for ln in b:
+            cx = (ln.bbox[0] + ln.bbox[2]) / 2
+            ci = min(
+                range(len(cols)),
+                key=lambda i: (
+                    0
+                    if cols[i][0] <= cx <= cols[i][1]
+                    else min(abs(cx - cols[i][0]), abs(cx - cols[i][1]))
+                ),
+            )
+            row[ci].append(ln)
+        filled = [(i, c) for i, c in enumerate(row) if c]
+        if rows and all(_continues_cell(_band_text(rows[-1][i]), _band_text(c)) for i, c in filled):
+            for i, c in filled:
+                rows[-1][i] += c
+            continue
+        rows.append(row)
+    cells = [c for row in rows for c in row]
+    full = [c for c in cells if c]
+    if len(rows) < 2 or sum(sum(1 for c in row if c) >= 2 for row in rows) < 2:
+        return None
+    if len(full) < 0.5 * len(cells):
+        return None
+    if statistics.mean(sum(len(ln.text.strip()) for ln in c) for c in full) > 40:
+        return None
+    return rows
 
 
 # --- формулы ----------------------------------------------------------------------------

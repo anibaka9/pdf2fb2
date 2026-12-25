@@ -325,7 +325,11 @@ def _blocks(kind: str, blocks) -> Iterator[Piece]:
                 yield Piece("formula" if b.formula else "image", b.title, b.sources)
             case Table():
                 text = " ".join(inline_text(c.inlines) for row in b.rows for c in row)
-                yield Piece("table", text, b.sources)
+                # строки — по ячейкам, как в тексте: перенос слова внутри ячейки склеен, и
+                # покрытие должно видеть «представле-|ние» подряд, а не через соседнюю ячейку
+                cells = [i for row in b.rows for c in row for i in c.sources]
+                same = len(cells) == len(b.sources) and set(cells) == set(b.sources)
+                yield Piece("table", text, cells if same else b.sources)
             case Cite():
                 yield Piece("cite", "", b.sources)
                 yield from _paras("cite", b.paras + b.author)

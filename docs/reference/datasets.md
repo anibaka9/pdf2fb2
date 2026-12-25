@@ -19,7 +19,7 @@
 | `holdout/`, `holdout2/`, `holdout3/` | бывшие невиденные | засвечены |
 | `holdout4/`, holdout5 | бывшие невиденные, PDF переложены в `samples/auto/` | засвечены |
 | `holdout6/` | бывший отложенный: 22 PDF (было 24; переведённые в рабочий набор — поле `moved` манифеста, [0063](../decisions/0063-unrotate-pages.md), [0066](../decisions/0066-foreign-scan-layer.md)); по его сводкам выбирались доработки этапа 23 | засвечен по сводкам — книги не открывались, но для итоговой проверки не годится; открывать по-прежнему нельзя |
-| `holdout7/` | [отложенный](../guides/holdout.md): 24 PDF, итоговая проверка этапа 23 ([отчёт](../reports/2026-12-25-holdout7.md), [0070](../decisions/0070-holdout7-set.md)) | **нет** — только сводка `pdf2fb2-lab holdout` |
+| `holdout7/` | [отложенный](../guides/holdout.md): 22 PDF (две книги — сканы IA `ia-rus-03`, `ia-rus-04` — переведены в `samples/auto/` при 23g2, [0074](../decisions/0074-typographic-headings-false-and-two-line.md); поле `moved` манифеста), итоговая проверка этапа 23 ([отчёт](../reports/2026-12-25-holdout7.md), [0070](../decisions/0070-holdout7-set.md)) | **нет** — только сводка `pdf2fb2-lab holdout` |
 | `review/<задание>/` | задания вычитки (`review-1`, `bryant-1`): замечания, ответы, слой судьи | да |
 | `judge/` | прогоны и замеры судьи, разметка judge-2 | служебное |
 | `bench-runs/` | итоги `bench`, `mutate`, `holdout`; общий кэш этапов `work/` | служебное |

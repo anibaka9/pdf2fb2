@@ -16,7 +16,7 @@
                          pdf/ — картинки страниц PDF для просмотра рядом (по запросу)
     work/                кэш этапов конвейера
     labels/<задание>/    больше не используется: разметка парами (удалена, см. вычитку)
-    notes/<id>.json      вычитка (`notes.py`): замечания человека к книге, просмотренные
+    notes/<id>.json      вычитка (`service/notes.py`): замечания человека к книге, просмотренные
                          страницы PDF
     review/<имя>.json    задание вычитки: книги и страницы
     judge/<id>.json      находки судьи к книге слоем в вычитке (ответы человека — в notes/)
@@ -43,6 +43,7 @@ from pathlib import Path
 
 from pdf2fb2.client import progress_text
 from pdf2fb2.output.fb2 import read_meta
+from pdf2fb2.service import notes
 
 MAX_UPLOAD = 512 * 1024 * 1024  # 512 МБ
 _ID = re.compile(r"^[0-9a-f]{16}$")
@@ -497,8 +498,6 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 return self._review_get(path)
             m = re.fullmatch(r"/books/([0-9a-f]{16})/notes\.json", path)
             if m:
-                from pdf2fb2.lab import notes
-
                 if store.get(m[1]) is None:
                     return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
                 body = json.dumps(notes.book_state(store.root, m[1]), ensure_ascii=False)
@@ -550,10 +549,8 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             return self._send(200, img.read_bytes(), ctype, cache)
 
         def _review_get(self, path: str) -> None:
-            """Вычитка (`notes.py`): `review/` — задания, `review/<имя>/` — книги и страницы
+            """Вычитка (`service/notes.py`): `review/` — задания, `review/<имя>/` — книги и страницы
             задания со ссылками «читать с этого места», `review/<имя>/notes.json` — замечания."""
-            from pdf2fb2.lab import notes
-
             if path == "/review":
                 return self._send(302, "", "text/plain", {"Location": "review/"})
             if path == "/review/":
@@ -574,10 +571,8 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
 
         def _notes_post(self, path: str) -> None:
             """`books/<id>/notes` — замечание (сохранить, удалить, страница просмотрена);
-            `api/review/<имя>` — загрузить задание вычитки (JSON из `notes.make`);
-            `api/judge/<id>` — слой находок судьи к книге (JSON из `notes.layer`)."""
-            from pdf2fb2.lab import notes
-
+            `api/review/<имя>` — загрузить задание вычитки (JSON из `make` в `lab/notes.py`);
+            `api/judge/<id>` — слой находок судьи к книге (JSON из `layer` в `lab/notes.py`)."""
             size = int(self.headers.get("Content-Length") or 0)
             if size <= 0 or size > 1 << 20:
                 return self._send(413, "пусто или больше 1 МБ", "text/plain; charset=utf-8")

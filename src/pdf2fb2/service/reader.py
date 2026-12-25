@@ -43,7 +43,7 @@ PDF_PRELOAD = """<script>if (localStorage.getItem('pdf2fb2.split') === '1') {
 PDF_BUTTON = ' · <button id="pdfbtn" type="button">PDF рядом</button>'
 PDF_JS = _static("reader_pdf.js")
 
-# Вычитка (`reader_notes.js`, `notes.py`): замечания человека к месту книги — в сервисе.
+# Вычитка (`reader_notes.js`, `service/notes.py`): замечания человека к месту книги — в сервисе.
 NOTES_CSS = _static("reader_notes.css")
 NOTES_BUTTON = ' · <button id="notebtn" type="button">вычитка</button>'
 NOTES_JS = _static("reader_notes.js")

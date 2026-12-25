@@ -419,6 +419,37 @@ def wsgold(key):
             bodies.append(body.strip("\n"))
     wt = "\n".join(bodies) + "\n\n<references/>\n"
     (dd / "gold.wiki").write_text(wt)
+    wsparse(dd)
+
+
+def unwrap(wt: str, name: str = "ВАР") -> str:
+    """{{ВАР|текст}} → текст. Шаблон Викитеки печатает страницу дважды: в дореформенной
+    орфографии и «тот же текст в современной орфографии»; в PDF — только первое, и эталон
+    с копией удваивал текст (пропущено около 50%)."""
+    out, i, head = [], 0, "{{" + name + "|"
+    while (k := wt.find(head, i)) >= 0:
+        out.append(wt[i:k])
+        j, depth, inner = k + len(head), 1, None
+        start = j
+        while j < len(wt) and depth:
+            if wt.startswith("{{", j):
+                depth, j = depth + 1, j + 2
+            elif wt.startswith("}}", j):
+                depth, j = depth - 1, j + 2
+            elif wt[j] == "|" and depth == 1 and inner is None:
+                inner, j = wt[start:j], j + 1  # второй параметр (своя современная копия)
+            else:
+                j += 1
+        out.append(inner if inner is not None else wt[start : j - 2])
+        i = j
+    return "".join(out) + wt[i:]
+
+
+def wsparse(dd: Path) -> None:
+    """gold.wiki → gold.html (API parse), без шаблона {{ВАР}} (`unwrap`)."""
+    info = json.loads((dd / "index.json").read_text())
+    name = info["index"].split(":", 1)[1]
+    wt = unwrap((dd / "gold.wiki").read_text())
     data = urllib.parse.urlencode(
         {
             "format": "json",
@@ -724,6 +755,8 @@ if __name__ == "__main__":
         cut(args[0], args[1], int(args[2]), int(args[3]))
     elif cmd in ("select", "wsgold"):
         globals()[cmd](args[0])
+    elif cmd == "wsparse":  # папка с gold.wiki и index.json: эталон заново, без {{ВАР}}
+        wsparse(Path(args[0]).expanduser())
     elif cmd in ("gutcat", "wsidx", "manifest"):
         globals()[cmd]()
     else:

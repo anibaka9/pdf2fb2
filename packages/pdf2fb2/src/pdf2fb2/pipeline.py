@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pdf2fb2.build.rules import Built, build
 from pdf2fb2.checks import report as checks
-from pdf2fb2.extract.ocr import finish, ocr_doc, pages_to_ocr
+from pdf2fb2.extract.ocr import LayerCheck, finish, foreign_layer, ocr_doc, pages_to_ocr
 from pdf2fb2.extract.textlayer import extract
 from pdf2fb2.model.ir import BODY, Doc
 from pdf2fb2.output.fb2 import write
@@ -118,18 +118,39 @@ class Job:
             return doc
 
     def ocr(
-        self, doc: Doc, client, force: bool = False, progress: Callable | None = None
+        self,
+        doc: Doc,
+        client,
+        force: bool = False,
+        progress: Callable | None = None,
+        pages: list[int] | None = None,
     ) -> tuple[Doc, checks.Check]:
-        """Этап 9: распознать сканы и испорченные страницы; IR с распознанным текстом — в кэш."""
+        """Этап 9: распознать сканы и испорченные страницы (`pages`, по умолчанию —
+        `pages_to_ocr`); IR с распознанным текстом — в кэш. Если в кэше распознаны не все
+        нужные страницы (правило выбора страниц изменилось), распознаются только
+        недостающие — уже оплаченное не повторяется."""
         mode = "vlm" if client is not None else "tess"
-        cache = self.path("ocr", f"ir.v{EXTRACT_VERSION}{self._ir}.{mode}.json")
+        base = set(pages_to_ocr(doc))
+        want = sorted(set(base if pages is None else pages))
+        # страницы сверх `pages_to_ocr` (чужой слой) — кэш под своим именем, чтобы прежний
+        # кэш остался тем, чем был; начинаем с него — оплаченные страницы не повторяются
+        tag = ".layer" if set(want) - base else ""
+        cache = self.path("ocr", f"ir.v{EXTRACT_VERSION}{self._ir}{tag}.{mode}.json")
         meta = cache.with_suffix(".check.json")
-        if cache.exists() and meta.exists() and not force:
-            c = json.loads(meta.read_text(encoding="utf-8"))
-            doc = Doc.load(cache)
-            finish(doc)  # правила после распознавания могли измениться — OCR не повторяем
-            return doc, checks.Check(**c)
-        res = ocr_doc(doc, self.src, client, progress=progress)
+        start = cache
+        if tag and not cache.exists():
+            start = self.path("ocr", f"ir.v{EXTRACT_VERSION}{self._ir}.{mode}.json")
+        old: checks.Check | None = None
+        if start.exists() and start.with_suffix(".check.json").exists() and not force:
+            old = checks.Check(**json.loads(start.with_suffix(".check.json").read_text("utf-8")))
+            cached = Doc.load(start)
+            have = {p.index for p in cached.pages if p.ocr}
+            need = [p for p in want if p not in have]
+            if not need:
+                finish(cached)  # правила после распознавания могли измениться — OCR не повторяем
+                return cached, old
+            doc, want = cached, need
+        res = ocr_doc(doc, self.src, client, progress=progress, pages=want)
         if client is None:
             status, summary = checks.WARN, f"{len(res.pages)} стр. только tesseract (без VLM)"
         else:
@@ -139,10 +160,20 @@ class Job:
                 f"{len(res.pages)} стр.; слов tesseract подтверждено VLM {ok:.1%};"
                 f" строк только с текстом tesseract {res.tess_only}; ${res.cost:.4f}"
             )
-        check = checks.Check("распознавание", status, summary, res.errors + res.weak_pages)
+        details = res.errors + res.weak_pages
+        if old is not None:  # дораспознаны недостающие страницы
+            summary = f"{old.summary}; ещё {summary}"
+            status = checks.WARN if checks.WARN in (old.status, status) else old.status
+            details = old.details + details
+        check = checks.Check("распознавание", status, summary, details)
         doc.save(cache)
         meta.write_text(json.dumps(check.__dict__, ensure_ascii=False), encoding="utf-8")
         return doc, check
+
+    def layer(self, doc: Doc) -> LayerCheck:
+        """Чужой плохой OCR-слой скана: какие страницы распознать заново (`foreign_layer`).
+        tesseract выборки — в кэше свидетеля «сверка с картинкой»."""
+        return foreign_layer(doc, self.src, self.dir / "witness")
 
 
 def _client(job: Job, llm: bool):
@@ -346,14 +377,26 @@ def convert(
     client, why = _client(job, llm)
     if why:
         extra.append(checks.Check("модели", checks.WARN, why))
-    if pages_to_ocr(doc):
+    # чужой слой заменяется только распознаванием VLM: tesseract по дореформенному скану
+    # бывает хуже чужого слоя (справочный набор: пропущено 25% со слоем, 60% с tesseract)
+    lay = job.layer(doc) if client is not None else LayerCheck()
+    base = pages_to_ocr(doc)
+    if base or lay.pages:
         tick = stage("распознавание")
         try:
-            doc, ocr_check = job.ocr(doc, client, force=force, progress=tick)
+            scans = sorted(set(base) | set(lay.pages))
+            doc, ocr_check = job.ocr(doc, client, force=force, progress=tick, pages=scans)
         except BudgetExceeded as e:
-            doc, ocr_check = job.ocr(doc, None, force=force, progress=tick)
+            lay = LayerCheck()
+            doc, ocr_check = job.ocr(doc, None, force=force, progress=tick, pages=base)
             ocr_check.summary += f"; VLM не вызван: {e}"
             ocr_check.status = checks.WARN
+        if lay.pages:
+            ocr_check.summary += (
+                f"; чужой слой скана: со своим распознаванием tesseract совпадает"
+                f" {lay.agreement:.0%} слов (медиана {lay.sampled} стр.) — {len(lay.pages)} стр."
+                " распознаны заново"
+            )
         extra.append(ocr_check)
     # профиль — до сборки: название книги нужно и модели структуры
     prof = None

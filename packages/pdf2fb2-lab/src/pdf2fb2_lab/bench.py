@@ -51,6 +51,7 @@ METRICS: dict[str, tuple[str, bool | None]] = {
     "blocks_false": ("блоки: обычный текст ушёл в блок", False),
     "ref_text_dist": ("эталон: расхождение текста", False),
     "ref_missing": ("эталон: пропущено", False),
+    "ref_missing_layer": ("эталон: пропущено, есть в слое PDF", False),
     "ref_extra": ("эталон: лишнее", False),
     "ref_order": ("эталон: не на месте", False),
     "ref_service": ("эталон: служебное", False),
@@ -119,6 +120,7 @@ SUFFIX = {"gold": ".json"}
 REF_KEYS = (
     "text_dist",
     "missing",
+    "missing_layer",
     "extra",
     "order",
     "service",
@@ -255,7 +257,12 @@ def run_book(pdf: Path, work: Path, llm: bool, samples: Path, force: bool = Fals
         ref = find_reference(samples / kind, pdf.stem, SUFFIX.get(kind, ".txt"))
         if ref is None:
             continue
-        row[kind] = scorer(out, ref) if scorer else {"reference": ref.name, "scored": False}
+        if scorer is None:
+            row[kind] = {"reference": ref.name, "scored": False}
+        elif kind == "gold":  # эталону нужен и PDF: пропущенное есть ли в слое
+            row[kind] = refeval.score(out, ref, pdf)
+        else:
+            row[kind] = scorer(out, ref)
     sc = row.get("blocks") or {}
     if sc.get("scored"):
         row.update(blocks_hit=sc["hit"], blocks_found=sc["found"], blocks_false=sc["false"])

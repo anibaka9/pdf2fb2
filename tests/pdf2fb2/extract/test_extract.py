@@ -1,6 +1,6 @@
 from pdf2fb2.extract.textlayer import extract
 from pdf2fb2.model.ir import BODY, HEADER, PAGENUM, Doc
-from pdf2fb2.pipeline import Job
+from pdf2fb2.pipeline import EXTRACT_VERSION, Job
 
 
 def by_text(doc, text):
@@ -110,3 +110,36 @@ def test_rotated_pages_read_unrotated(tmp_path):
 
 def test_unrotated_pdf_is_source_itself(book_pdf, tmp_path):
     assert Job(book_pdf, tmp_path / "work").src == book_pdf
+
+
+def test_ocr_cache_adds_only_missing_pages(book_pdf, tmp_path, monkeypatch):
+    # страницы чужого слоя: кэш под своим именем, начат с прежнего, уже распознанное
+    # не распознаётся снова
+    import pdf2fb2.pipeline as pl
+    from pdf2fb2.extract.ocr import OcrResult
+
+    calls: list[list[int]] = []
+
+    def fake(doc, src, client, progress=None, pages=None):
+        calls.append(list(pages))
+        for p in pages:
+            doc.pages[p].ocr = "tesseract"
+        return OcrResult(pages=list(pages))
+
+    monkeypatch.setattr(pl, "ocr_doc", fake)
+    monkeypatch.setattr(pl, "pages_to_ocr", lambda doc: [0])
+    job = Job(book_pdf, tmp_path / "work")
+    doc = job.extract()
+    job.ocr(doc, None)
+    _, check = job.ocr(job.extract(), None, pages=[0, 1])
+    assert calls == [[0], [1]]
+    assert "ещё" in check.summary
+    names = sorted(p.name for p in (job.dir / "ocr").glob("ir*.json"))
+    assert names == [
+        f"ir.v{EXTRACT_VERSION}.layer.tess.check.json",
+        f"ir.v{EXTRACT_VERSION}.layer.tess.json",
+        f"ir.v{EXTRACT_VERSION}.tess.check.json",
+        f"ir.v{EXTRACT_VERSION}.tess.json",
+    ]
+    job.ocr(job.extract(), None, pages=[0, 1])
+    assert len(calls) == 2  # всё из кэша

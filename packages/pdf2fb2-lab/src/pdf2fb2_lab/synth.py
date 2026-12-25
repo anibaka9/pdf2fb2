@@ -130,6 +130,15 @@ RECIPES: list[dict] = [
         rate=0.2,
     ),
     dict(
+        name="syn-ru-scan-do-nolayer",
+        lang="ru",
+        src="ru-do-turgenev",
+        seed=34,
+        font="c059",
+        feat="scan footnotes header hyphen",
+        layer="none",
+    ),
+    dict(
         name="syn-ru-scan-3",
         lang="ru",
         src="ru-klyuchevsky",

@@ -24,9 +24,11 @@ import os
 import re
 import statistics
 import subprocess
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from itertools import combinations, product
 from pathlib import Path
 
 import pymupdf
@@ -79,6 +81,14 @@ SCAN_LETTERS = 30  # букв слоя на странице-картинке м
 LAYER_SAMPLE = 6
 LAYER_BAD = 0.7
 LAYER_MIN_WORDS = 25  # меньше слов и в слое, и на картинке — страница не оценивается
+# дореформенный слой (ѣ, і, ѳ, ѵ — не меньше LAYER_OLD букв выборки): tesseract (rus) этих
+# букв не знает, и слово, верное в слое, у него выходит с ошибкой — сверка учитывает его
+# обычные замены (`_old_forms`, 23c2), а порог выше: LAYER_BAD_OLD. Синтетика: слой с 0–6%
+# испорченных слов — 0.87–0.94 (без поправки 0.77–0.91), с 19–30% — 0.57–0.72. Слой
+# дореформенного текста без этих букв (IA) сверяется как прежде: «ъ» вместо «ѣ» — его ошибка
+LAYER_OLD = 0.003
+LAYER_BAD_OLD = 0.75
+_OLD_LETTERS = frozenset("ѣіѳѵ")
 
 
 def pages_to_ocr(doc: Doc) -> list[int]:
@@ -114,14 +124,84 @@ class LayerCheck:
     pages: list[int] = field(default_factory=list)  # распознать заново (слой плохой)
     sampled: int = 0  # страниц выборки оценено
     agreement: float | None = None  # медиана совпадения слоя с tesseract
+    old: bool = False  # слой дореформенный — сверка с поправкой на ошибки tesseract
+
+
+def _old_forms(w: str):
+    """Чем могло быть слово tesseract в дореформенной орфографии (после `norm_words`: ѣ → е,
+    і → и, ъ на конце снят), от меньшего числа замен к большему. tesseract (rus) читает ѣ
+    как «ь», «ъ», «б», «в» или «ы», ъ на конце — как «ь», і — как латинскую i, «й», «ні» —
+    как «ш» или теряет её («свиданя»), г — как латинскую r."""
+    pos = [i for i, ch in enumerate(w) if ch in _OLD_ALT][:5]
+    seen = {w}
+    for k in range(1, min(3, len(pos)) + 1):
+        for sub in combinations(pos, k):
+            for alt in product(*(_OLD_ALT[w[i]] for i in sub)):
+                s = list(w)
+                for i, a in zip(sub, alt, strict=True):
+                    s[i] = a
+                v = "".join(s)
+                if v not in seen:
+                    seen.add(v)
+                    yield v
+    for i in range(1, len(w)):  # пропущенная і перед гласной
+        if w[i] in "аеюяо" and w[i - 1] not in "аеиоуыэюя":
+            v = w[:i] + "и" + w[i:]
+            if v not in seen:
+                seen.add(v)
+                yield v
+
+
+# замены tesseract по дореформенному тексту → буквы после `norm_words`: «ь» — это и ѣ, и
+# ъ на конце (снят); «ш» — «ні», «ю» — «кі»
+_OLD_ALT = {
+    "ь": ("е", ""),
+    "ъ": ("е",),
+    "б": ("е",),
+    "в": ("е",),
+    "ы": ("е",),
+    "й": ("и",),
+    "i": ("и",),
+    "u": ("и",),
+    "r": ("г",),
+    "ш": ("ни",),
+    "ю": ("ки",),
+}
+
+
+def layer_agreement(img: list[str], lay: list[str], old: bool = False) -> float:
+    """Совпадение слов картинки (tesseract) и слоя: меньшая из двух долей, слова сопоставлены
+    один к одному. `old` — слой дореформенный: слово tesseract, не найденное в слое как есть,
+    ищется в слое в одной из своих дореформенных форм (`_old_forms`)."""
+    from pdf2fb2.checks.witness import MIN_LEN
+
+    if old:  # «такь» — это «такъ», а в слое короткие слова не считаются
+        img = [w for w in img if len(w.rstrip("ьъ")) >= MIN_LEN]
+    pool = Counter(lay)
+    rest = []
+    n = 0
+    for w in img:
+        if pool[w] > 0:
+            pool[w] -= 1
+            n += 1
+        else:
+            rest.append(w)
+    for w in rest if old else []:
+        for v in _old_forms(w):
+            if pool[v] > 0:
+                pool[v] -= 1
+                n += 1
+                break
+    return min(n / len(img) if img else 1.0, n / len(lay) if lay else 1.0)
 
 
 def foreign_layer(doc: Doc, pdf_path: Path, cache: Path | None = None) -> LayerCheck:
     """Чужой OCR-слой скана: tesseract выборки страниц-картинок против их слоя. Если
-    совпадение слов (медиана, меньшая из двух долей) ниже LAYER_BAD — все такие страницы
+    совпадение слов (медиана, меньшая из двух долей; у дореформенного слоя — с поправкой на
+    ошибки tesseract, `layer_agreement`) ниже LAYER_BAD (LAYER_BAD_OLD) — все такие страницы
     распознаются заново. tesseract тот же, что у свидетеля «сверка с картинкой», и кэш
     общий (`cache` — папка свидетеля): страницы выборки не распознаются дважды."""
-    from pdf2fb2.checks.witness import norm_words, share, tess_pages
+    from pdf2fb2.checks.witness import norm_words, tess_pages
 
     cand = layer_scan_pages(doc)
     lines = doc.page_lines()
@@ -131,6 +211,8 @@ def foreign_layer(doc: Doc, pdf_path: Path, cache: Path | None = None) -> LayerC
         return LayerCheck()
     k = min(LAYER_SAMPLE, len(rich))
     pick = sorted({rich[(2 * i + 1) * len(rich) // (2 * k)] for i in range(k)})
+    letters = [ch.lower() for p in pick for ch in texts[p] if ch.isalpha()]
+    old = sum(ch in _OLD_LETTERS for ch in letters) >= LAYER_OLD * max(1, len(letters))
     tess = tess_pages(pdf_path, pick, cache)
     scores = []
     for p in pick:
@@ -138,11 +220,12 @@ def foreign_layer(doc: Doc, pdf_path: Path, cache: Path | None = None) -> LayerC
         img = norm_words("\n".join(t[1] for t in tess[p]))
         if len(lay) < LAYER_MIN_WORDS and len(img) < LAYER_MIN_WORDS:
             continue
-        scores.append(min(share(img, lay), share(lay, img)))
+        scores.append(layer_agreement(img, lay, old))
     if not scores:
         return LayerCheck()
     med = round(statistics.median(scores), 3)
-    return LayerCheck(cand if med < LAYER_BAD else [], len(scores), med)
+    bad = LAYER_BAD_OLD if old else LAYER_BAD
+    return LayerCheck(cand if med < bad else [], len(scores), med, old)
 
 
 # --- tesseract ------------------------------------------------------------------------

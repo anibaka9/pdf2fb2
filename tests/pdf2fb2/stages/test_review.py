@@ -127,6 +127,30 @@ def test_review_model_error_is_warning(book_pdf):
     assert c.status == checks.WARN and "не выполнен" in c.summary and not rv.notes
 
 
+def test_review_request_repeats_on_rerun(book_pdf):
+    """Повторный прогон той же книги — тот же запрос рецензента (ответ из кэша, $0), хотя
+    этапы до него взяли ответы из кэша: цена и число новых вызовов в сводке другие."""
+    import dataclasses
+
+    doc, b, rep = _built(book_pdf)
+
+    def run(cost: str, calls: int):
+        extra = [
+            checks.Check("профиль", checks.OK, f"из модели: название; ${cost}"),
+            checks.Check("вычитка", checks.OK, f"merge_auto: 3, llm_calls: {calls}; ${cost}"),
+            checks.Check("переделка", checks.OK, f"2 правки, ${cost} (из кэша {calls})"),
+        ]
+        cl = FakeClient(lambda p: {"notes": []})
+        review(doc, b.book, [dataclasses.replace(c) for c in rep.checks] + extra, book_pdf, cl)
+        return cl.calls[0]
+
+    first, again = run("0.0123", 4), run("0.0000", 0)
+    assert first["prompt"] == again["prompt"]
+    assert first["images"] == again["images"]
+    assert "$0" not in first["prompt"] and "llm_calls" not in first["prompt"]
+    assert "merge_auto: 3" in first["prompt"]
+
+
 def test_pick_pages_finds_layout_table():
     """Таблица из строк вёрстки (пустые ячейки, продолжения со строчной) — в выборке."""
     from pdf2fb2.model.ir import Doc, Page

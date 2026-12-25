@@ -2,10 +2,69 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import shutil
 from pathlib import Path
 
 import pymupdf
 import pytest
+
+from pdf2fb2 import extract as _extract
+
+# --- модель разметки и внешние программы в тестах (этап 24b) ----------------------------
+# Маркеры — в pyproject.toml. Модель разметки PyMuPDF (ONNX, все ядра) — самое дорогое
+# в тестах, а нужна она немногим: остальные проверяют то, что от областей страницы не зависит.
+# Поэтому:
+# - тест с маркером `layout` или `slow` получает настоящую модель, но с кэшем на сессию:
+#   синтетические страницы одинаковы от теста к тесту (фикстуры детерминированы), и ответ
+#   модели на страницу запоминается по её хэшу — те же области, модель идёт один раз;
+# - остальным разметка подменена пустой (`_layout` и `_table_grids` → []), как у страницы, где
+#   модель ничего не нашла. Если тест без маркера начал зависеть от областей — он упадёт,
+#   и ему нужен маркер `layout` (тогда он идёт только в `./check --full`).
+_LAYOUT_CACHE: dict[tuple[str, str], object] = {}
+
+
+def _page_key(pg: pymupdf.Page) -> str:
+    """Хэш страницы: размер, поток содержимого, картинки (с хэшем пикселей), шрифты."""
+    h = hashlib.sha256(repr(tuple(pg.rect)).encode())
+    h.update(pg.read_contents())
+    for im in pg.get_image_info(hashes=True):
+        h.update(repr(im.get("bbox")).encode() + bytes(im.get("digest") or b""))
+    for f in pg.get_fonts():
+        h.update(repr(f[1:]).encode())
+    return h.hexdigest()
+
+
+def _cached(name: str, real):
+    def wrapper(pg: pymupdf.Page):
+        key = (name, _page_key(pg))
+        if key not in _LAYOUT_CACHE:
+            _LAYOUT_CACHE[key] = real(pg)
+        return copy.deepcopy(_LAYOUT_CACHE[key])  # сборка не должна портить кэш
+
+    return wrapper
+
+
+def real_layout(mp: pytest.MonkeyPatch) -> None:
+    """Настоящая модель разметки с кэшем на сессию (и для фикстур шире теста)."""
+    mp.setattr(_extract, "_layout", _cached("layout", _extract._layout))
+    mp.setattr(_extract, "_table_grids", _cached("tables", _extract._table_grids))
+
+
+@pytest.fixture(autouse=True)
+def _layout_model(request, monkeypatch):
+    if request.node.get_closest_marker("layout") or request.node.get_closest_marker("slow"):
+        real_layout(monkeypatch)
+    else:
+        monkeypatch.setattr(_extract, "_layout", lambda pg: [])
+        monkeypatch.setattr(_extract, "_table_grids", lambda pg: [])
+
+
+def pytest_runtest_setup(item):
+    if item.get_closest_marker("tesseract") and not shutil.which("tesseract"):
+        pytest.skip("нет tesseract")
+
 
 # встроенные шрифты PDF без кириллицы — синтетика на латинице
 LOREM = "every line of this paragraph is written to test parsing of the text layer".split()
@@ -23,6 +82,11 @@ def body_lines(seed: int, n: int = 12) -> list[str]:
 def book_pdf(tmp_path: Path) -> Path:
     """10 страниц: колонтитул сверху, номер внизу, на стр. 4 и 8 — подзаголовок у верха текста,
     на стр. 6 — заголовок главы крупно на месте колонтитула."""
+    return make_book_pdf(tmp_path / "book.pdf")
+
+
+def make_book_pdf(path: Path) -> Path:
+    """Книга фикстуры `book_pdf` по пути `path` (для фикстур шире теста)."""
     doc = pymupdf.open()
     for i in range(10):
         pg = doc.new_page(width=420, height=600)
@@ -38,7 +102,6 @@ def book_pdf(tmp_path: Path) -> Path:
             pg.insert_text((40, y), t, fontsize=10, fontname="tiro")
             y += 14
         pg.insert_text((200, 570), str(i + 1), fontsize=9, fontname="tiro")
-    path = tmp_path / "book.pdf"
     doc.save(path)
     return path
 
@@ -149,3 +212,4 @@ def scan_text_pdf(tmp_path: Path) -> Path:
     path = tmp_path / "scan_text.pdf"
     doc.save(path)
     return path
+

@@ -51,6 +51,7 @@ def blocks(book, kind):
     return out
 
 
+@pytest.mark.layout
 def test_formula_and_table(markup_pdf, tmp_path):
     doc = extract(markup_pdf)
     built = build(doc, markup_pdf)

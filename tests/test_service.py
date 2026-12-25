@@ -1,17 +1,20 @@
 """Сервис целиком: загрузка -> очередь -> FB2, отчёт, OPDS (без моделей)."""
 
 import json
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+import pytest
 from lxml import etree
 
 from pdf2fb2.service import Store, Worker, make_handler
 
 
+@pytest.mark.slow
 def test_upload_convert_download(tmp_path, notes_pdf):
     store = Store(tmp_path / "data")
     worker = Worker(store, llm=False)
@@ -96,6 +99,7 @@ def test_restart_requeues(tmp_path):
     assert store.get("0123456789abcdef").status == "queued"
 
 
+@pytest.mark.slow
 def test_submit_cli(tmp_path, notes_pdf, capsys, monkeypatch):
     import pdf2fb2.client as client
     from pdf2fb2.client import submit
@@ -137,6 +141,13 @@ def test_rebuild(tmp_path, notes_pdf, monkeypatch):
             "utf-8",
         )
         out.with_suffix(".report.md").write_text("# Отчёт проверок\n", "utf-8")
+        # Просмотр перерисовывается, если FB2 новее его (`Store.reader`, сравнение mtime).
+        # Часы файловой системы идут шагами (4 мс при HZ=250), а подделка пишет FB2 через
+        # миллисекунды после того, как тест открыл просмотр прежней книги: метки могли совпасть,
+        # и просмотр честно считался свежим — «сборка 1» вместо «сборка 2». Настоящая сборка
+        # идёт минуты; метка FB2 сдвигается вперёд, как будто это время прошло.
+        st = out.stat()
+        os.utime(out, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
         return types.SimpleNamespace(status="warn" if len(builds) == 1 else "ok")
 
     monkeypatch.setattr(pipeline, "convert", fake_convert)

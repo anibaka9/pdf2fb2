@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from pdf2fb2 import checks
 from pdf2fb2.book import Book, Cell, Section, Table, Text, para
 from pdf2fb2.build import build
@@ -147,6 +149,7 @@ def test_pick_pages_finds_layout_table():
     assert got and got[0].page == 3 and "table" in got[0].kinds
 
 
+@pytest.mark.slow
 def test_convert_without_llm_skips_review(book_pdf, tmp_path):
     rep = convert(book_pdf, tmp_path / "b.fb2", tmp_path / "work", llm=False)
     c = next(c for c in rep.checks if c.name == "рецензент")

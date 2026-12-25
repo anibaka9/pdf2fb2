@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-
 import pymupdf
 import pytest
 from conftest import body_lines
@@ -86,7 +84,7 @@ def invisible_pdf(tmp_path):
     return tmp_path / "clean.pdf", tmp_path / "bad.pdf"
 
 
-@pytest.mark.skipif(not shutil.which("tesseract"), reason="нет tesseract")
+@pytest.mark.tesseract
 def test_image_witness_sees_bad_layer(invisible_pdf, tmp_path):
     clean, bad = invisible_pdf
     doc = extract(clean)

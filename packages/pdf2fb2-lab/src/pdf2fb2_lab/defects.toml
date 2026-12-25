@@ -215,7 +215,10 @@ weight = "major"
 caught = []
 judge = { status = "insufficient", note = "показ по карте мест (docs/reports/2026-12-24-placemap-check.md): утверждение 1/1; точность 1.0 (n=5); до исправления показа: утверждение 1/1; точность 1.0 (n=5)", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
-  { book = "gut-36227-der-fremde", pages = "*", record = "2026-12-24 справочный набор", note = "≈700 лишних границ, отчёт: обрыв 1%" },
+  { book = "gut-36227-der-fremde", pages = "*", record = "2026-12-24 справочный набор", fixed = true, note = "≈700 лишних границ, отчёт: обрыв 1%; после 23b — 11" },
+  { book = "gut-39573-germania", pages = "*", record = "2026-12-25 23b", fixed = true, note = "180 лишних границ → 5" },
+  { book = "gut-39273-european-morals-1", pages = "*", record = "2026-12-25 23b", fixed = true, note = "486 → 98" },
+  { book = "arxiv-2003.10935", pages = "*", record = "2026-12-25 23b", fixed = true, note = "формула с индексом режет строку на блоки: 170 → 63" },
 ]
 
 [[defect]]

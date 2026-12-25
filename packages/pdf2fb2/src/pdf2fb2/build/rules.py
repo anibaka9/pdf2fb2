@@ -59,6 +59,7 @@ class Item:
     lines_inl: list[list[Inline]] = field(default_factory=list)  # строки абзаца (для стихов)
     # состояние открытого абзаца
     last: Line | None = None
+    line_x0: float | None = None  # левый край видимой строки, частью которой была `last`
     bullet_x: float | None = None
 
 
@@ -459,8 +460,34 @@ def _append_line(
         if head is not None:
             head.text = head.text.lstrip()
         item.inlines = new
+    prev = item.last
+    if prev is None or not _same_line(prev, ln):
+        item.line_x0 = ln.bbox[0]
     item.sources.append(ln.id)
     item.last = ln
+
+
+def _same_line(prev: Line, ln: Line) -> bool:
+    """`ln` — продолжение той же видимой строки, что и `prev` (P6): PDF разрезал строку
+    широким пробелом (TeX без \\frenchspacing ставит его после точки) или формулой в строке
+    на несколько строк извлечения на одной высоте. Новый абзац посреди строки не начинается.
+    Части одного блока — с просветом до `SAME_LINE_GAP`; разных блоков (формула с индексами
+    разбивает и блоки) — только вплотную: просвет между колонками шире."""
+    if prev.page != ln.page or abs(prev.size - ln.size) >= 0.5:
+        return False
+    em = max(ln.size, 6.0)
+    top, bottom = max(prev.bbox[1], ln.bbox[1]), min(prev.bbox[3], ln.bbox[3])
+    height = min(prev.bbox[3] - prev.bbox[1], ln.bbox[3] - ln.bbox[1])
+    if height <= 0 or bottom - top < 0.7 * height:
+        return False
+    gap = ln.bbox[0] - prev.bbox[2]
+    if prev.block == ln.block:
+        return -0.3 * em <= gap < SAME_LINE_GAP * em
+    return -0.3 * em <= gap < SAME_LINE_GAP_BLOCKS * em
+
+
+SAME_LINE_GAP = 1.5  # наибольший просвет между частями строки одного блока, em (ячейки таблицы — дальше)
+SAME_LINE_GAP_BLOCKS = 0.6  # то же для частей из разных блоков, em
 
 
 def _dehyphenate(tail: str, head: str, ctx: Ctx) -> tuple[str, str]:
@@ -555,6 +582,8 @@ def _break_reason(item: Item, ln: Line, m: Margins, ctx: Ctx) -> str | None:
         return "start"
     size = ln.size
     em = max(size, 6.0)
+    if _same_line(prev, ln) and not item.subtitle:
+        return None  # часть той же строки (P6)
     if item.subtitle:
         # заголовок в несколько строк: тот же кегль, вплотную, на той же странице
         ok = (
@@ -586,16 +615,17 @@ def _break_reason(item: Item, ln: Line, m: Margins, ctx: Ctx) -> str | None:
     if _short(prev, pm, em):
         if same_page or prev.text.rstrip().endswith(_END_PUNCT):
             return "short"  # абзац кончился короткой строкой (внизу прошлой страницы тоже)
+    px0 = item.line_x0 if item.line_x0 is not None else prev.bbox[0]
     if item.bullet_x is not None:
         # внутри пункта сдвиг вправо от прошлой строки (кроме второй строки пункта с висячим
         # отступом) — красная строка следующего абзаца
-        if len(item.sources) > 1 and ln.bbox[0] > prev.bbox[0] + 0.6 * em:
+        if len(item.sources) > 1 and ln.bbox[0] > px0 + 0.6 * em:
             return "indent"
         # продолжение пункта списка: висячий отступ (правее маркера) или от левого поля
         if ln.bbox[0] > item.bullet_x + 0.3 * em or abs(ln.bbox[0] - m.left) < 0.6 * em:
             return None
         return None if not same_page else "bullet_shape"
-    if _indented(ln, m, em) and ln.bbox[0] > prev.bbox[0] + 0.6 * em:
+    if _indented(ln, m, em) and ln.bbox[0] > px0 + 0.6 * em:
         return "indent"  # красная строка (сдвиг и от поля, и от прошлой строки)
     return None
 

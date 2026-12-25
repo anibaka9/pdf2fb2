@@ -331,7 +331,7 @@ def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[
     size = ln.size
     base = _base(ln)
     out: list[Inline] = []
-    for s in ln.spans:
+    for i, s in enumerate(ln.spans):
         text = s.text  # мягкие переносы решаются при склейке строк
         if not text:
             continue
@@ -342,6 +342,7 @@ def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[
             # каждая сноска — один маркер; повторная «2» на странице — это степень
             out.append(NoteRef(labels.pop(m.group(1)), m.group(1)))
             ctx.stats["note_refs"] += 1
+            out += _gap_after(ln, i, out[:-1])
             continue
         star = re.search(r"([*∗]{1,3})(\s*)$", text) if not sup else None
         if star and star.group(1) in labels and text[: star.start()].strip():
@@ -359,7 +360,29 @@ def _line_inlines(ln: Line, pno: int, labels: dict[str, str], ctx: Ctx) -> list[
         if s.bold and text.strip() and not _all_bold(ln):
             node = Styled("strong", [node])
         out.append(node)
+        if sup:
+            out += _gap_after(ln, i, out[:-1])
     return _merge(out)
+
+
+def _gap_after(ln: Line, i: int, before: list[Inline]) -> list[Inline]:
+    """Пробел после надстрочного span — если в PDF он только промежутком, без глифа: метка
+    сноски станет ссылкой, и слова вокруг неё слиплись бы («так²создается»)."""
+    nxt = ln.spans[i + 1] if i + 1 < len(ln.spans) else None
+    if (
+        nxt is not None
+        and nxt.text[:1].isalnum()
+        and before
+        and not _ends_space(before[-1])
+        and nxt.x0 - ln.spans[i].x1 >= 0.2 * ln.size
+    ):
+        return [Text(" ")]
+    return []
+
+
+def _ends_space(x: Inline) -> bool:
+    t = _last_text([x])
+    return t is None or not t.text or t.text[-1].isspace()
 
 
 def _all_bold(ln: Line) -> bool:

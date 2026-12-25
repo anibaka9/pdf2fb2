@@ -71,3 +71,24 @@ def test_formula_and_table(markup_pdf, tmp_path):
     assert validate(out) == []
     report = checks.run(doc, book, fb2_path=out, extra_dropped=built.dropped)
     assert report.status == checks.OK, report.markdown()
+
+
+def test_space_after_note_mark_from_gap():
+    """Метка сноски между словами, пробел после неё — только промежутком (23f: старинные цифры
+    стали цифрами и метками): слова не слипаются, когда метка становится ссылкой."""
+    from collections import Counter
+
+    from pdf2fb2.build.rules import Ctx, _line_inlines
+    from pdf2fb2.model.book import NoteRef
+    from pdf2fb2.model.ir import Line, Span
+
+    spans = [Span("так", "F", 10, 0, 50, 66, 100), Span("2", "F", 6, 0, 66, 69, 96)]
+    ln = Line(
+        "p0000l000", 0, 0, (50, 90, 130, 100), [*spans, Span("создается", "F", 10, 0, 72, 120, 100)]
+    )
+    ctx = Ctx(None, None, 10, Counter(), Counter())
+    out = _line_inlines(ln, 0, {"2": "n1"}, ctx)
+    assert isinstance(out[1], NoteRef) and inline_text(out) == "так создается"
+    # вплотную (знак препинания после метки) — без пробела
+    ln.spans[2] = Span(".", "F", 10, 0, 69.5, 72, 100)
+    assert inline_text(_line_inlines(ln, 0, {"2": "n1"}, ctx)) == "так."

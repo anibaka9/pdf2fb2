@@ -41,6 +41,9 @@ NOTE_ID = re.compile(r"^[0-9a-z]{6,16}$")
 TEXT_MAX = 2000
 QUOTE_MAX = 600
 SEVERITY = ("blocker", "minor", "")  # «мешает читать», «мелочь», не сказано
+VERDICTS = ("yes", "no", "unsure", "")  # ответ человека на находку судьи: верно, неверно, не уверен
+FINDING_ID = re.compile(r"^[0-9a-f]{8,16}$")
+LAYER_MAX = 5000  # находок судьи на книгу
 
 WINDOW = 8  # страниц подряд на книгу
 WINDOW_MAX = 10  # страниц-кандидатов: не прошедшие проверку показа выпадают
@@ -64,10 +67,11 @@ def load_book(root: Path, book: str) -> dict:
     """Замечания и просмотренные страницы книги: {"notes": [...], "viewed": {стр: время}}."""
     p = _book_file(root, book)
     if not p.exists():
-        return {"notes": [], "viewed": {}}
+        return {"notes": [], "viewed": {}, "verdicts": {}}
     data = json.loads(p.read_text(encoding="utf-8"))
     data.setdefault("notes", [])
     data.setdefault("viewed", {})
+    data.setdefault("verdicts", {})
     return data
 
 
@@ -149,8 +153,26 @@ def apply(root: Path, book: str, op: dict) -> dict:
             else:
                 data["viewed"].pop(str(page), None)
             out = {"page": page, "on": str(page) in data["viewed"]}
+        elif kind == "verdict":
+            fid = str(op.get("id") or "")
+            if not FINDING_ID.match(fid):
+                raise ValueError("id находки")
+            lay = load_layer(root, book)
+            if lay is None or not any(f["id"] == fid for f in lay["findings"]):
+                raise ValueError("нет такой находки судьи")
+            v = op.get("verdict") or ""
+            if v not in VERDICTS:
+                raise ValueError("verdict: yes, no, unsure или пусто")
+            comment = str(op.get("comment") or "").strip()[:TEXT_MAX]
+            if not v and not comment:
+                data["verdicts"].pop(fid, None)
+                out = {"id": fid, "verdict": "", "comment": ""}
+            else:
+                out = {"verdict": v, "comment": comment, "time": _now()}
+                data["verdicts"][fid] = out
+                out = {"id": fid, **out}
         else:
-            raise ValueError("op: save, delete или viewed")
+            raise ValueError("op: save, delete, viewed или verdict")
         data["updated"] = _now()
         _write(_book_file(root, book), data)
     return out
@@ -210,10 +232,102 @@ def task_pages(root: Path, book: str) -> list[int]:
     return sorted(out)
 
 
+# --- находки судьи слоем в просмотре (сервис) ----------------------------------------------------
+
+
+def _layer_file(root: Path, book: str) -> Path:
+    return root / "judge" / f"{book}.json"
+
+
+def load_layer(root: Path, book: str) -> dict | None:
+    """Находки судьи к книге (`judge/<id>.json`, из `layer` лаборатории) или None."""
+    p = _layer_file(root, book)
+    return (
+        json.loads(p.read_text(encoding="utf-8")) if BOOK_ID.match(book) and p.is_file() else None
+    )
+
+
+def _str(v, n: int) -> str:
+    return str(v or "")[:n]
+
+
+def save_layer(root: Path, book: str, data: dict) -> dict:
+    """Слой находок судьи (из `layer`): {"version", "fb2_sha", "model", "pages", "findings":
+    [{"id", "s", "start", "end", "page", "cls", "name", "note", "where", "pdf"}]}. Ответы
+    человека хранятся в замечаниях книги (`verdicts`) и при перезаливке слоя не теряются."""
+    if not BOOK_ID.match(book):
+        raise ValueError("нет такой книги")
+    if data.get("version") != VERSION or not isinstance(data.get("findings"), list):
+        raise ValueError("слой не того вида")
+    if len(data["findings"]) > LAYER_MAX:
+        raise ValueError(f"больше {LAYER_MAX} находок")
+    found, seen = [], set()
+    for f in data["findings"]:
+        fid = str(f.get("id") or "")
+        if not FINDING_ID.match(fid) or fid in seen:
+            raise ValueError(f"id находки: {fid!r}")
+        seen.add(fid)
+        start, end = _int(f.get("start")), _int(f.get("end"))
+        if start is None or end is None or end <= start:
+            start = end = None
+        found.append(
+            {
+                "id": fid,
+                "s": _int(f.get("s")),
+                "start": start,
+                "end": end,
+                "page": _int(f.get("page"), 1),
+                "cls": _str(f.get("cls"), 8),
+                "name": _str(f.get("name"), 80),
+                "note": _str(f.get("note"), 600),
+                "where": _str(f.get("where"), QUOTE_MAX),
+                "pdf": bool(f.get("pdf")),
+            }
+        )
+    out = {
+        "version": VERSION,
+        "book": book,
+        "fb2_sha": _str(data.get("fb2_sha"), 64),
+        "model": _str(data.get("model"), 80),
+        "made": data.get("made") or _now(),
+        "pages": sorted({p for p in (_int(x, 1) for x in data.get("pages") or []) if p}),
+        "findings": found,
+    }
+    _write(_layer_file(root, book), out)
+    return out
+
+
+_sha_cache: dict[Path, tuple[float, str]] = {}
+
+
+def _fb2_sha(root: Path, book: str) -> str:
+    """Отпечаток FB2 книги сервиса (как `_sha`), с кэшем по времени файла."""
+    p = root / "books" / f"{book}.fb2"
+    if not p.exists():
+        return ""
+    t = p.stat().st_mtime
+    hit = _sha_cache.get(p)
+    if hit is None or hit[0] != t:
+        hit = (t, _sha(p))
+        _sha_cache[p] = hit
+    return hit[1]
+
+
 def book_state(root: Path, book: str) -> dict:
-    """Для просмотра: замечания, просмотренные страницы, страницы заданий."""
+    """Для просмотра: замечания, просмотренные страницы, страницы заданий и находки судьи с
+    ответами человека. Слой судьи, собранный на другой сборке книги, не показывается
+    (`judge_stale`): его data-s и смещения указывали бы не туда."""
     data = load_book(root, book)
-    return {"notes": data["notes"], "viewed": data["viewed"], "task_pages": task_pages(root, book)}
+    out = {"notes": data["notes"], "viewed": data["viewed"], "task_pages": task_pages(root, book)}
+    lay = load_layer(root, book)
+    if lay is not None:
+        if lay.get("fb2_sha") and lay["fb2_sha"] != _fb2_sha(root, book):
+            out["judge_stale"] = True
+        else:
+            v = data["verdicts"]
+            out["judge"] = [{**f, **v.get(f["id"], {})} for f in lay["findings"]]
+            out["judge_pages"] = lay.get("pages") or []
+    return out
 
 
 def export(root: Path, name: str) -> dict | None:
@@ -653,19 +767,51 @@ def make(
     (`data`): каждая страница проходит проверку показа — места по карте мест
     (`placemap.check_place`) и согласие с картой просмотра (PDF рядом показывает ту же
     страницу); не прошедшие в задание не идут."""
+    out.mkdir(parents=True, exist_ok=True)
+    return _build(out, choose(seed), data, judge, {"seed": seed}, log)
+
+
+def make_book(
+    out: Path,
+    book_id: str,
+    pages: list[int],
+    label: str = "",
+    data: Path = DATA,
+    judge: bool = True,
+    log=print,
+) -> dict:
+    """Задание из одной книги сервиса и страниц подряд (человек читает книгу с начала, судья
+    смотрит те же страницы): та же проверка показа и судья, что у `make`. `label` — имя книги
+    для судьи (порядок картинок и кэш запросов зависят от него)."""
+    out.mkdir(parents=True, exist_ok=True)
+    fb2, pdf, _, _ = service_book(data, book_id)
+    b = {
+        "book": label or book_id,
+        "pdf": str(pdf),
+        "stratum": "",
+        "kind": "book",
+        "candidates": sorted(pages),
+        "signals": {},
+        "n_pages": 0,
+        "id": book_id,
+    }
+    return _build(out, [b], data, judge, {"book": book_id}, log, window=len(pages))
+
+
+def _build(
+    out: Path, plan: list[dict], data: Path, judge: bool, meta: dict, log, window: int = WINDOW
+) -> dict:
     from pdf2fb2 import judge as jg
     from pdf2fb2 import labels
     from pdf2fb2.llm import Client
     from pdf2fb2.pipeline import job_id
 
-    out.mkdir(parents=True, exist_ok=True)
-    plan = choose(seed)
     client = Client() if judge else None
     classes = jg.class_list()
-    books, key = [], {"seed": seed, "made": _now(), "data": str(data), "books": {}}
+    books, key = [], {**meta, "made": _now(), "data": str(data), "books": {}}
     with jg.Renderer() as r:
         for b in plan:
-            bid = job_id(Path(b["pdf"]))
+            bid = b.get("id") or job_id(Path(b["pdf"]))
             fb2, pdf, smap, rep = service_book(data, bid)
             if not fb2.exists() or not pdf.exists():
                 log(f"{b['book']}: книги {bid} в сервисе нет — пропуск (загрузите PDF)")
@@ -678,7 +824,7 @@ def make(
             pages: dict[str, dict] = {}
             kept: list[int] = []
             for p in b["candidates"]:
-                if len(kept) >= WINDOW:
+                if len(kept) >= window:
                     break
                 pair = r.pair(pdf, fb2, p)
                 idx = pm.place(p)
@@ -779,6 +925,114 @@ def pull(folder: Path, server: str) -> Path:
     json.loads(data)
     (folder / "notes.json").write_bytes(data)
     return folder / "notes.json"
+
+
+# --- находки судьи слоем: привязка к просмотру (лаборатория) ------------------------------------
+
+
+def finding_id(book: str, page: int, f: dict) -> str:
+    """Постоянный id находки судьи: книга, страница, класс, цитата."""
+    import hashlib
+
+    key = f"{book}|{page}|{f['cls']}|{f.get('where', '')}"
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def quote_span(text: str, quote: str) -> tuple[int, int] | None:
+    """Место цитаты судьи в тексте элемента (знаки `itertext`, как у `textContent` просмотра):
+    слова цитаты подряд, пробелы между ними любые; «…» делит цитату на куски, идущие по порядку.
+    Не нашлась — None (тогда находка относится ко всему блоку)."""
+    parts = [x.strip() for x in re.split(r"…|\.\.\.", quote) if len(x.strip()) >= 2]
+    first, pos = None, 0
+    for part in parts:
+        toks = re.findall(r"\w+|[^\w\s]", part)
+        if not toks:
+            continue
+        m = re.compile(r"\s*".join(re.escape(t) for t in toks)).search(text, pos)
+        if m is None:
+            return None
+        first = m.start() if first is None else first
+        pos = m.end()
+    return (first, pos) if first is not None else None
+
+
+def layer(folder: Path, data: Path = DATA) -> dict[str, dict]:
+    """Находки судьи задания (`key.json`) → слой для просмотра по книгам: data-s элемента,
+    смещения цитаты в нём, страница PDF, класс с русским названием. Находка без блока
+    (цитата только из PDF: «потерян текст») — ко всему первому блоку своей страницы."""
+    from pdf2fb2 import placemap
+    from pdf2fb2.judge import class_list, pdf_page_texts
+
+    names = {c[0]: c[1] for c in class_list()}
+    key = json.loads((folder / "key.json").read_text(encoding="utf-8"))
+    out = {}
+    for bid, b in key["books"].items():
+        fb2, pdf, smap, _ = service_book(data, bid)
+        sha = _sha(fb2)
+        if b.get("fb2_sha") and b["fb2_sha"] != sha:
+            raise ValueError(f"{bid}: FB2 сервиса не тот, что при сборке задания — пересоберите")
+        pm = placemap.build(fb2, pdf_page_texts(pdf))
+        ix = BookIndex(pdf, fb2, smap, pm)
+        first_s: dict[int, int] = {}
+        for si in range(len(ix.paths)):
+            u = ix.unit_of_path.get(ix.paths[si])
+            if u is not None:
+                first_s.setdefault(u, si)
+        found = []
+        for p in b["kept"]:
+            j = b["pages"][str(p)].get("judge") or {}
+            own = [i for i in pm.place(p) if p in pm.pages_of(i)] or pm.place(p)
+            for f in j.get("findings") or []:
+                u = f.get("unit")
+                whole = u is None
+                if whole:
+                    u = own[0] if own else None
+                span = None
+                if not whole and not pm.units[u].title:
+                    span = quote_span(ix.texts[u], f.get("where", ""))
+                found.append(
+                    {
+                        "id": finding_id(bid, p, f),
+                        "s": first_s.get(u) if u is not None else None,
+                        "start": span[0] if span else None,
+                        "end": span[1] if span else None,
+                        "page": p,
+                        "cls": f["cls"],
+                        "name": names.get(f["cls"], f["cls"]),
+                        "note": f.get("note", ""),
+                        "where": f.get("where", ""),
+                        "pdf": whole,
+                    }
+                )
+        out[bid] = {
+            "version": VERSION,
+            "book": bid,
+            "fb2_sha": sha,
+            "model": key.get("model", ""),
+            "made": _now(),
+            "pages": b["kept"],
+            "findings": found,
+        }
+    (folder / "layer.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), "utf-8")
+    return out
+
+
+def push_layer(folder: Path, server: str, data: Path = DATA) -> list[str]:
+    """Слой находок судьи — в сервис (`POST api/judge/<книга>`); ответы человека сохраняются."""
+    import urllib.request
+
+    urls = []
+    for bid, lay in layer(folder, data).items():
+        req = urllib.request.Request(
+            server.rstrip("/") + f"/api/judge/{bid}",
+            data=json.dumps(lay, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            resp.read()
+        urls.append(f"{server.rstrip('/')}/books/{bid}/read?review=1 ({len(lay['findings'])})")
+    return urls
 
 
 # --- раскладка замечаний по классам (модель) -------------------------------------------------
@@ -1080,6 +1334,8 @@ def score(folder: Path, answers: Path | None = None) -> dict:
         "sources": {},
         "missed_by_human": [],
     }
+    verdicts = {bid: (export["state"].get(bid) or {}).get("verdicts", {}) for bid in key["books"]}
+    vcount: dict[str, Counter] = defaultdict(Counter)
     for src in ("judge", "report"):
         per: dict[str, Counter] = defaultdict(Counter)
         page_any = Counter()
@@ -1091,14 +1347,38 @@ def score(folder: Path, answers: Path | None = None) -> dict:
                 claims = [(f.get("unit"), f["cls"], f) for f in info["judge"]["findings"]]
             else:
                 claims = [(None, c, None) for c in info.get("report") or []]
+            # ответ человека на находку судьи: yes — верна (это беда, найденная судьёй), no —
+            # ложная, unsure — не считается; без ответа — совпадение с замечаниями по месту
+            ans = {}
+            for _, c, f in claims:
+                if f is not None:
+                    v = verdicts[bid].get(finding_id(bid, p, f), {}).get("verdict", "")
+                    ans[id(f)] = v
+                    vcount[c][v or "none"] += 1
+            yes = [(u, c) for u, c, f in claims if f is not None and ans[id(f)] == "yes"]
+            live = [(u, c, f) for u, c, f in claims if f is None or ans[id(f)] in ("", "yes")]
             h = human[(bid, p)]
+            # замечание рядом с подтверждённой находкой той же семьи — та же беда, не вторая
+            h_rest = [x for x in h if not any(c in family(x[1]) and near(u, x[0]) for u, c in yes)]
             page_any["n"] += 1
-            page_any["claims"] += bool(claims)
-            page_any["bad"] += bool(h)
-            page_any["tp"] += bool(claims) and bool(h)
+            page_any["claims"] += bool(live)
+            page_any["bad"] += bool(h or yes)
+            page_any["tp"] += bool(live) and bool(h or yes)
             for u, c, f in claims:
+                v = ans.get(id(f), "") if f is not None else ""
+                if v == "unsure":
+                    per[c]["unsure"] += 1
+                    continue
                 fam = family(c)
                 per[c]["claims"] += 1
+                if v:
+                    per[c]["tp"] += v == "yes"
+                    per[c]["tp_family"] += v == "yes"
+                    if v == "yes":
+                        per[c]["pos"] += 1
+                        per[c]["hit"] += 1
+                        per[c]["hit_family"] += 1
+                    continue
                 per[c]["tp"] += any(hc == c and near(u, hu) for hu, hc, _ in h)
                 ok_fam = any(hc in fam and near(u, hu) for hu, hc, _ in h)
                 per[c]["tp_family"] += ok_fam
@@ -1106,11 +1386,11 @@ def score(folder: Path, answers: Path | None = None) -> dict:
                     res["missed_by_human"].append(
                         {"book": bid, "page": p, "class": c, "where": f["where"], "note": f["note"]}
                     )
-            for hu, hc, _ in h:
+            for hu, hc, _ in h_rest:
                 fam = family(hc)
                 per[hc]["pos"] += 1
-                per[hc]["hit"] += any(c == hc and near(u, hu) for u, c, _ in claims)
-                per[hc]["hit_family"] += any(c in fam and near(u, hu) for u, c, _ in claims)
+                per[hc]["hit"] += any(c == hc and near(u, hu) for u, c, _ in live)
+                per[hc]["hit_family"] += any(c in fam and near(u, hu) for u, c, _ in live)
 
         def r(a, b):
             return round(a / b, 3) if b else None
@@ -1131,10 +1411,12 @@ def score(folder: Path, answers: Path | None = None) -> dict:
                     "claims": v["claims"],
                     "precision": r(v["tp"], v["claims"]),
                     "precision_family": r(v["tp_family"], v["claims"]),
+                    "unsure": v["unsure"],
                 }
                 for c, v in sorted(per.items())
             },
         }
+    res["verdicts"] = {c: dict(v) for c, v in sorted(vcount.items())}
     return res
 
 
@@ -1156,6 +1438,13 @@ def render(res: dict) -> str:
             lines.append(
                 f"  {c}: полнота {v['recall']} / семьёй {v['recall_family']} (n={v['pos']}),"
                 f" точность {v['precision']} / семьёй {v['precision_family']} (n={v['claims']})"
+            )
+    if any(k != "none" for v in res.get("verdicts", {}).values() for k in v):
+        lines.append("\nответы человека на находки судьи (yes / no / unsure / без ответа):")
+        for c, v in res["verdicts"].items():
+            lines.append(
+                f"  {c}: {v.get('yes', 0)} / {v.get('no', 0)} / {v.get('unsure', 0)}"
+                f" / {v.get('none', 0)}"
             )
     if res["missed_by_human"]:
         lines.append(f"\nвозможно, пропустил человек ({len(res['missed_by_human'])}):")

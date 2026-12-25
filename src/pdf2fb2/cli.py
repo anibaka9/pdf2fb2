@@ -156,7 +156,12 @@ def build_parser() -> argparse.ArgumentParser:
         "review-notes",
         help="вычитка человеком: задание, замечания, раскладка по классам, замер (evals.md)",
     )
-    rn.add_argument("action", choices=["make", "push", "pull", "classify", "score"])
+    rn.add_argument(
+        "action",
+        choices=["make", "make-book", "push", "push-judge", "pull", "classify", "score"],
+        help="make-book — одна книга сервиса и страницы подряд; push-judge — находки судьи"
+        " слоем в просмотр (вычитка: верно / неверно)",
+    )
     rn.add_argument("folder", type=Path, help="папка задания (имя папки — имя задания)")
     rn.add_argument(
         "--data",
@@ -166,6 +171,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rn.add_argument("--seed", type=int, default=2026122415)
     rn.add_argument("--no-judge", action="store_true", help="make: без судьи на страницах")
+    rn.add_argument("--book", help="make-book: id книги в сервисе")
+    rn.add_argument("--pages", help="make-book: страницы PDF, «18-79»")
+    rn.add_argument("--label", default="", help="make-book: имя книги для судьи")
     rn.add_argument(
         "--server",
         default=os.environ.get("PDF2FB2_URL", "http://localhost:8080/pdf2fb2/"),
@@ -428,6 +436,23 @@ def _review_notes(args) -> int:
     data = args.data.expanduser()
     if args.action == "make":
         nt.make(folder, data, seed=args.seed, judge=not args.no_judge)
+    elif args.action == "make-book":
+        from pdf2fb2.judge import parse_pages
+
+        if not args.book or not args.pages:
+            print("make-book: нужны --book и --pages")
+            return 2
+        nt.make_book(
+            folder,
+            args.book,
+            parse_pages(args.pages, 100000),
+            label=args.label,
+            data=data,
+            judge=not args.no_judge,
+        )
+    elif args.action == "push-judge":
+        for u in nt.push_layer(folder, args.server, data):
+            print("находки судьи:", u)
     elif args.action == "push":
         print("вычитка:", nt.push(folder, args.server))
     elif args.action == "pull":

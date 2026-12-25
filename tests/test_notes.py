@@ -41,6 +41,7 @@ def test_apply_save_edit_delete_viewed(tmp_path):
     assert nt.load_book(tmp_path, BOOK) == {
         "notes": [],
         "viewed": {},
+        "verdicts": {},
         "updated": nt.load_book(tmp_path, BOOK)["updated"],
     }
     for bad in (
@@ -270,3 +271,106 @@ def test_score_matches_by_place_and_family(tmp_path):
     rep = res["sources"]["report"]
     assert rep["any"] == {"precision": 1.0, "recall": 0.5, "claims": 1, "bad": 2}
     assert "возможно, пропустил человек (1)" in nt.render(res)
+
+
+def _layer(fid="abcdef012345", sha=""):
+    return {"version": 1, "fb2_sha": sha, "pages": [5], "findings": [
+        {"id": fid, "s": 3, "start": 4, "end": 9, "page": 5, "cls": "T7",
+         "name": "выделение потеряно", "note": "курсив", "where": "слово"},
+        {"id": "bbbbbbbbbbbb", "s": 4, "start": 7, "end": 2, "page": 5, "cls": "T1",
+         "name": "потерян текст", "note": "нет строки", "where": "", "pdf": True},
+    ]}  # fmt: skip
+
+
+def test_judge_layer_and_verdicts(tmp_path):
+    root = tmp_path
+    (root / "books").mkdir()
+    (root / "books" / f"{BOOK}.fb2").write_text("<x/>", "utf-8")
+    lay = nt.save_layer(root, BOOK, _layer())
+    assert lay["findings"][1]["start"] is None  # конец раньше начала — ко всему блоку
+    with pytest.raises(ValueError):
+        nt.apply(root, BOOK, {"op": "verdict", "id": "ffffffffffff", "verdict": "yes"})
+    with pytest.raises(ValueError):
+        nt.apply(root, BOOK, {"op": "verdict", "id": "abcdef012345", "verdict": "да"})
+    nt.apply(
+        root, BOOK, {"op": "verdict", "id": "abcdef012345", "verdict": "no", "comment": "есть"}
+    )
+    st = nt.book_state(root, BOOK)
+    assert st["judge"][0]["verdict"] == "no" and st["judge"][0]["comment"] == "есть"
+    assert "verdict" not in st["judge"][1] and st["judge_pages"] == [5]
+    nt.save_layer(root, BOOK, _layer())  # перезаливка слоя ответы не теряет
+    assert nt.book_state(root, BOOK)["judge"][0]["verdict"] == "no"
+    nt.apply(root, BOOK, {"op": "verdict", "id": "abcdef012345", "verdict": ""})
+    assert "verdict" not in nt.book_state(root, BOOK)["judge"][0]
+    # слой другой сборки книги не показывается
+    nt.save_layer(root, BOOK, _layer(sha="0" * 16))
+    st = nt.book_state(root, BOOK)
+    assert st.get("judge_stale") and "judge" not in st
+    nt.save_layer(root, BOOK, _layer(sha=nt._sha(root / "books" / f"{BOOK}.fb2")))
+    assert len(nt.book_state(root, BOOK)["judge"]) == 2
+
+
+def test_judge_layer_route(tmp_path):
+    store = Store(tmp_path / "data")
+    store.save(JobInfo(BOOK, "b.pdf", status="done"))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, Worker(store, llm=False)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def post(path, body):
+        req = urllib.request.Request(
+            base + path, data=json.dumps(body).encode(), method="POST",
+            headers={"Content-Type": "application/json"},
+        )  # fmt: skip
+        return json.loads(urllib.request.urlopen(req).read())
+
+    try:
+        assert post(f"/api/judge/{BOOK}", _layer())["findings"] == 2
+        r = post(f"/books/{BOOK}/notes", {"op": "verdict", "id": "abcdef012345", "verdict": "yes"})
+        assert r["verdict"] == "yes"
+        st = json.loads(urllib.request.urlopen(f"{base}/books/{BOOK}/notes.json").read())
+        assert st["judge"][0]["verdict"] == "yes"
+        with pytest.raises(urllib.error.HTTPError):
+            post("/api/judge/ffffffffffffffff", _layer())
+    finally:
+        httpd.shutdown()
+
+
+def test_quote_span():
+    t = "Мы начинаем изучение  систем с того, что исследуем"
+    a, b = nt.quote_span(t, "изучение систем")
+    assert t[a:b] == "изучение  систем"
+    a, b = nt.quote_span(t, "начинаем … того")
+    assert t[a:b].startswith("начинаем") and t[a:b].endswith("того")
+    assert nt.quote_span(t, "нет такого") is None
+    assert nt.quote_span(t, "") is None
+
+
+def test_score_uses_verdicts(tmp_path):
+    folder = tmp_path / "t"
+    folder.mkdir()
+    f1 = {"cls": "T7", "where": "a", "note": "", "unit": 10}
+    f2 = {"cls": "T7", "where": "b", "note": "", "unit": 30}
+    f3 = {"cls": "P1", "where": "c", "note": "", "unit": 50}
+    f4 = {"cls": "S1", "where": "d", "note": "", "unit": 70}
+    key = {"books": {BOOK: {"kept": [2], "pages": {"2": {"judge": {"findings": [f1, f2, f3, f4]},
+                                                           "report": []}}}}}  # fmt: skip
+    fid = [nt.finding_id(BOOK, 2, f) for f in (f1, f2, f3)]
+    v = {fid[0]: {"verdict": "yes"}, fid[1]: {"verdict": "no"}, fid[2]: {"verdict": "unsure"}}
+    export = {"state": {BOOK: {"viewed": {"2": "t"}, "notes": [], "verdicts": v}}}
+    items = [
+        {"book": BOOK, "id": "a", "page": 2, "unit": 10,  # та же беда, что подтверждённая f1
+         "classes": [{"class": "T7", "confidence": 0.9, "why": ""}]},
+        {"book": BOOK, "id": "b", "page": 2, "unit": 90,  # судья пропустил
+         "classes": [{"class": "T7", "confidence": 0.9, "why": ""}]},
+    ]  # fmt: skip
+    for name, obj in (("key.json", key), ("notes.json", export), ("classified.json", items)):
+        (folder / name).write_text(json.dumps(obj, ensure_ascii=False), "utf-8")
+    res = nt.score(folder)
+    j = res["sources"]["judge"]["classes"]
+    assert j["T7"]["claims"] == 2 and j["T7"]["precision"] == 0.5
+    assert j["T7"]["pos"] == 2 and j["T7"]["recall"] == 0.5
+    assert j["P1"]["claims"] == 0 and j["P1"]["unsure"] == 1
+    assert [m["class"] for m in res["missed_by_human"]] == ["S1"]
+    assert res["verdicts"]["T7"] == {"yes": 1, "no": 1}
+    assert "ответы человека" in nt.render(res)

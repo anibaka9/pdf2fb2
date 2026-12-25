@@ -7,6 +7,9 @@
 // поправить, удалить. Полоса вверху: текущая страница PDF, «просмотрена» (для подсчёта
 // «здесь чисто»), прогресс по страницам задания вычитки, список замечаний.
 // `read?review=1#pdf-N` — включить вычитку и PDF рядом и встать на начало страницы PDF N.
+// Находки судьи (слой `judge/<книга>.json`, `notes.layer`) — синей подсветкой; тап — класс,
+// что не так, и «верно» / «неверно» / «не уверен» + комментарий (сразу на сервер, `verdict`).
+// Замечание человека там, где судья молчал, — «судья пропустил».
 (() => {
   const btn = document.getElementById('notebtn');
   const BLOCK = 'p, h1, h2, h3, h4, h5, h6, figure, table, li';
@@ -26,6 +29,8 @@
   };
   const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
   const inPane = el => !!(el && el.closest('#pdf, #rv-bar, #rv-sheet, #rv-list, #rv-fab, nav.top, nav.toc'));
+  const VERDICT = {yes: ['верно', '✓'], no: ['неверно', '✗'], unsure: ['не уверен', '?']};
+  const judge = () => (st && st.judge) || [];
 
   async function load() {
     const r = await fetch('notes.json', {cache: 'no-store'});
@@ -54,10 +59,12 @@
       '<button type="button" class="rv-seen"></button>' +
       '<span class="rv-task"></span>' +
       '<button type="button" class="rv-all" title="все замечания">☰ <b>0</b></button>' +
+      '<button type="button" class="rv-judge" title="находки судьи: с ответом / всего">судья <b>0</b></button>' +
       '<button type="button" class="rv-x" title="выйти из вычитки">✕</button>';
     document.body.appendChild(bar);
     bar.querySelector('.rv-seen').onclick = () => setViewed(curPage, !st.viewed[curPage]);
     bar.querySelector('.rv-all').onclick = showList;
+    bar.querySelector('.rv-judge').onclick = showJudgeList;
     bar.querySelector('.rv-x').onclick = () => toggle(false);
     fab = $('button', '', '✎ замечание');
     fab.id = 'rv-fab';
@@ -181,6 +188,9 @@
     bar.querySelector('.rv-task').textContent = tp.length ? `${done}/${tp.length}` : '';
     bar.querySelector('.rv-task').title = 'просмотрено страниц задания';
     bar.querySelector('.rv-all b').textContent = st.notes.length;
+    const jb = bar.querySelector('.rv-judge');
+    jb.style.display = judge().length ? '' : 'none';
+    jb.querySelector('b').textContent = `${judge().filter(f => f.verdict).length}/${judge().length}`;
     paintPane();
   }
 
@@ -261,16 +271,91 @@
     if (inPane(e.target) || e.target.closest('a, button, textarea, input')) return;
     const sel = getSelection();
     if (sel && !sel.isCollapsed) return;
-    const m = e.target.closest('mark.rv');
-    if (m) { open(st.notes.find(n => n.id === m.dataset.id)); return; }
+    const m = e.target.closest('mark.rv, mark.rvj');
     const el = blockOf(e.target);
+    const r = el && el.getBoundingClientRect();
+    const f = r ? Math.min(1, Math.max(0, (e.clientY - r.top) / (r.height || 1))) : 0;
+    const here = el && {el, start: null, end: null, page: pageOf(el, f),
+      quote: el.textContent.replace(/\s+/g, ' ').trim().slice(0, 300)};
+    if (m && m.classList.contains('rv')) { open(st.notes.find(n => n.id === m.dataset.id)); return; }
+    if (m) { openJudge(judge().filter(x => x.id === m.dataset.id), here); return; }
     if (!el) return;
     const mine = st.notes.filter(n => n.start === null && findBlock(n) === el);
     if (mine.length) { open(mine[0]); return; }
-    const r = el.getBoundingClientRect();
-    const f = Math.min(1, Math.max(0, (e.clientY - r.top) / (r.height || 1)));
-    const quote = el.textContent.replace(/\s+/g, ' ').trim().slice(0, 300);
-    open(null, {el, start: null, end: null, quote, page: pageOf(el, f)});
+    const jw = judge().filter(x => findBlock(x) === el && !document.querySelector(`mark.rvj[data-id="${x.id}"]`));
+    if (jw.length) { openJudge(jw, here); return; }
+    open(null, here);
+  }
+
+  // --- находка судьи: верно / неверно / не уверен -------------------------------------------
+
+  function openJudge(found, at) {
+    if (!found.length) return;
+    if (sheet) sheet.remove();
+    const card = x => `<div class="rvj-card" data-id="${esc(x.id)}">
+<div><b>${esc(x.name || x.cls)}</b> <span class="muted">${esc(x.cls)} · стр. ${x.page || '?'}</span></div>
+<div>${esc(x.note)}</div>
+${x.where ? `<div class="rv-q muted">«${esc(x.where.length > 160 ? x.where.slice(0, 160) + '…' : x.where)}»${x.pdf ? ' — цитата из PDF, в книге не найдена: находка ко всему абзацу' : ''}</div>` : ''}
+<div class="rv-row">${Object.entries(VERDICT).map(([k, [t]]) =>
+      `<button type="button" class="rvj-v ${k}${x.verdict === k ? ' on' : ''}" data-v="${k}">${t}</button>`).join('')}</div>
+<textarea placeholder="Комментарий, если нужно">${esc(x.comment || '')}</textarea></div>`;
+    sheet = $('div', '', `<div class="rv-row"><b>Находка судьи</b><span class="muted">${found.length > 1 ? found.length + ' в этом месте' : ''}</span></div>
+${found.map(card).join('')}
+<div class="rv-row"><button type="button" class="rv-save">Готово</button>
+${at ? '<button type="button" class="rv-more">+ своё замечание</button>' : ''}
+<button type="button" class="rv-cancel">Закрыть</button><span class="rv-err"></span></div>`);
+    sheet.id = 'rv-sheet';
+    sheet.classList.add('rvj-sheet');
+    document.body.appendChild(sheet);
+    const err = sheet.querySelector('.rv-err');
+    const close = () => { sheet.remove(); sheet = null; paint(); update(); };
+    const save = async (x, d, v) => {
+      const comment = d.querySelector('textarea').value.trim();
+      const r = await post({op: 'verdict', id: x.id, verdict: v, comment});
+      x.verdict = r.verdict; x.comment = r.comment;
+      d.querySelectorAll('.rvj-v').forEach(b => b.classList.toggle('on', b.dataset.v === x.verdict));
+    };
+    for (const d of sheet.querySelectorAll('.rvj-card')) {
+      const x = found.find(y => y.id === d.dataset.id);
+      d.querySelectorAll('.rvj-v').forEach(b => b.onclick = async () => {
+        try { await save(x, d, x.verdict === b.dataset.v ? '' : b.dataset.v); err.textContent = ''; }
+        catch (e) { err.textContent = 'не сохранилось: ' + e.message; }
+      });
+    }
+    sheet.querySelector('.rv-save').onclick = async () => {
+      try {
+        for (const d of sheet.querySelectorAll('.rvj-card')) {
+          const x = found.find(y => y.id === d.dataset.id);
+          if (d.querySelector('textarea').value.trim() !== (x.comment || '')) await save(x, d, x.verdict || '');
+        }
+        close();
+      } catch (e) { err.textContent = 'не сохранилось: ' + e.message; }
+    };
+    sheet.querySelector('.rv-cancel').onclick = close;
+    const more = sheet.querySelector('.rv-more');
+    if (more) more.onclick = () => { sheet.remove(); sheet = null; open(null, at); };
+  }
+
+  function showJudgeList() {
+    if (list) { list.remove(); list = null; return; }
+    list = $('div', '', '');
+    list.id = 'rv-list';
+    const all = [...judge()].sort((a, b) => (a.page || 0) - (b.page || 0));
+    const mark = x => x.verdict ? VERDICT[x.verdict][1] : '·';
+    list.innerHTML = '<div class="rv-row"><b>Находки судьи</b><button type="button" class="rv-close">✕</button></div>' +
+      all.map(x => `<div class="rv-item rvj-item" data-id="${esc(x.id)}"><b class="rvj-mk ${x.verdict || ''}">${mark(x)}</b> <span class="muted">стр. ${x.page || '?'}</span> ${esc(x.name || x.cls)}: ${esc(x.note.slice(0, 100))}</div>`).join('');
+    document.body.appendChild(list);
+    list.querySelector('.rv-close').onclick = showJudgeList;
+    list.querySelectorAll('.rv-item').forEach(d => d.onclick = () => {
+      const x = judge().find(y => y.id === d.dataset.id);
+      showJudgeList();
+      const el = x && findBlock(x);
+      if (el) {
+        el.scrollIntoView({block: 'center'});
+        openJudge([x], {el, start: null, end: null, page: x.page,
+          quote: el.textContent.replace(/\s+/g, ' ').trim().slice(0, 300)});
+      }
+    });
   }
 
   // --- окно замечания -------------------------------------------------------------------
@@ -339,20 +424,20 @@ ${note && note.start === null ? '<button type="button" class="rv-more">+ ещё<
   // --- подсветка --------------------------------------------------------------------------
 
   function unpaint() {
-    for (const m of document.querySelectorAll('mark.rv')) {
+    for (const m of document.querySelectorAll('mark.rv, mark.rvj')) {
       const p = m.parentNode;
       while (m.firstChild) p.insertBefore(m.firstChild, m);
       p.removeChild(m);
       p.normalize();
     }
-    for (const e of document.querySelectorAll('.rv-el')) e.classList.remove('rv-el');
+    for (const e of document.querySelectorAll('.rv-el, .rvj-el')) e.classList.remove('rv-el', 'rvj-el', 'rvj-done');
   }
 
-  function wrap(el, from, to, id, sev) {
+  function wrap(el, from, to, id, cls) {
     const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     const all = [];
     while (w.nextNode()) all.push(w.currentNode);
-    let p = 0;
+    let p = 0, made = 0;
     for (const n of all) {
       const len = n.data.length;
       const x = Math.max(from, p), y = Math.min(to, p + len);
@@ -361,23 +446,39 @@ ${note && note.start === null ? '<button type="button" class="rv-more">+ ещё<
         if (x > p) t = t.splitText(x - p);
         if (y < p + len) t.splitText(y - x);
         const m = document.createElement('mark');
-        m.className = 'rv' + (sev ? ' rv-' + sev : '');
+        m.className = cls;
         m.dataset.id = id;
         t.parentNode.insertBefore(m, t);
         m.appendChild(t);
+        made++;
       }
       p += len;
     }
+    return made;
   }
 
   function paint() {
     unpaint();
     if (!on || !st) return;
+    const whole = new Map();
+    for (const x of judge()) {
+      const el = findBlock(x);
+      if (!el) continue;
+      // нет места в тексте (или смещения не легли на текст элемента) — ко всему блоку
+      if (x.start === null || x.end === null || !wrap(el, x.start, x.end, x.id, 'rvj rvj-' + (x.verdict || 'new'))) {
+        if (!whole.has(el)) whole.set(el, []);
+        whole.get(el).push(x);
+      }
+    }
+    for (const [el, xs] of whole) {
+      el.classList.add('rvj-el');
+      el.classList.toggle('rvj-done', xs.every(x => x.verdict));
+    }
     for (const n of st.notes) {
       const el = findBlock(n);
       if (!el) continue;
       if (n.start === null || n.end === null || n.end <= n.start) el.classList.add('rv-el');
-      else wrap(el, n.start, n.end, n.id, n.severity);
+      else wrap(el, n.start, n.end, n.id, 'rv' + (n.severity ? ' rv-' + n.severity : ''));
     }
   }
 

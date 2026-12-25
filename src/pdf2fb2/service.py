@@ -15,6 +15,7 @@
     notes/<id>.json      вычитка (`notes.py`): замечания человека к книге, просмотренные
                          страницы PDF
     review/<имя>.json    задание вычитки: книги и страницы
+    judge/<id>.json      находки судьи к книге слоем в вычитке (ответы человека — в notes/)
 """
 
 from __future__ import annotations
@@ -653,7 +654,8 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
 
         def _notes_post(self, path: str) -> None:
             """`books/<id>/notes` — замечание (сохранить, удалить, страница просмотрена);
-            `api/review/<имя>` — загрузить задание вычитки (JSON из `notes.make`)."""
+            `api/review/<имя>` — загрузить задание вычитки (JSON из `notes.make`);
+            `api/judge/<id>` — слой находок судьи к книге (JSON из `notes.layer`)."""
             from pdf2fb2 import notes
 
             size = int(self.headers.get("Content-Length") or 0)
@@ -670,6 +672,13 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                             raise ValueError(f"книги {b.get('id')} нет в сервисе")
                     task = notes.save_task(store.root, m[1], data)
                     body = {"url": f"review/{m[1]}/", "books": len(task["books"])}
+                    return self._send(201, json.dumps(body), "application/json")
+                m = re.fullmatch(r"/api/judge/([0-9a-f]{16})", path)
+                if m:
+                    if store.get(m[1]) is None:
+                        raise ValueError(f"книги {m[1]} нет в сервисе")
+                    lay = notes.save_layer(store.root, m[1], data)
+                    body = {"url": f"books/{m[1]}/read?review=1", "findings": len(lay["findings"])}
                     return self._send(201, json.dumps(body), "application/json")
                 m = re.fullmatch(r"/books/([0-9a-f]{16})/notes", path)
                 if m is None or store.get(m[1]) is None:
@@ -749,7 +758,9 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             path = urllib.parse.urlsplit(self.path).path
             if path.startswith(("/api/labels/", "/label/")):
                 return self._label_post(path)
-            if path.startswith("/api/review/") or re.fullmatch(r"/books/[0-9a-f]{16}/notes", path):
+            if path.startswith(("/api/review/", "/api/judge/")) or re.fullmatch(
+                r"/books/[0-9a-f]{16}/notes", path
+            ):
                 return self._notes_post(path)
             if path == "/api/rebuild" or path.startswith("/api/rebuild/"):
                 return self._rebuild(path)

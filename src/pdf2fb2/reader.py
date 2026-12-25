@@ -24,7 +24,7 @@ HREF = "{http://www.w3.org/1999/xlink}href"
 _SAFE_ID = re.compile(r"^[\w.\-]+$")
 _PAGE = re.compile(r"^page-(\d+)$")
 _SAFE_HREF = re.compile(r"^(#|https?:|mailto:|ftp:)", re.I)
-VERSION = "4"  # меняется вместе с разметкой — старые страницы перерисовываются
+VERSION = "5"  # меняется вместе с разметкой — старые страницы перерисовываются
 
 CSS = """
 body { font: 18px/1.55 Georgia, 'PT Serif', serif; max-width: 42em; margin: 2em auto;
@@ -136,6 +136,24 @@ mark.rv-blocker { background: #ff8a8a90; }
 body.review .pg .rv-pgseen { display: block; }
 body.review .pg.rv-viewed { outline: 3px solid #6c6; }
 body.review .pg.rv-task .pn { color: #b80; font-weight: bold; }
+mark.rvj { background: #b6d4ff90; color: inherit; border-bottom: 2px dashed #3570d0;
+  cursor: pointer; }
+mark.rvj-yes { background: #bfe5c070; border-bottom: 2px solid #3a3; }
+mark.rvj-no { background: none; border-bottom: 2px dotted #aaa; }
+mark.rvj-unsure { background: #ffe0b070; border-bottom-color: #d80; }
+.rvj-el { background: #b6d4ff38; box-shadow: inset 4px 0 0 #3570d0; }
+.rvj-el.rvj-done { background: none; box-shadow: inset 4px 0 0 #aaa; }
+.rv-el.rvj-el { box-shadow: -6px 0 0 #e06060, inset 4px 0 0 #3570d0; }
+#rv-sheet.rvj-sheet { border-bottom-color: #3570d0; max-height: 80vh; overflow: auto; }
+.rvj-card { border-top: 1px solid #ddd; margin-top: .45em; padding-top: .35em; }
+.rvj-card textarea { min-height: 2.4em !important; }
+#rv-sheet .rvj-v { padding: .45em 1em; }
+#rv-sheet .rvj-v.yes.on { background: #bfe5c0; border-color: #3a3; }
+#rv-sheet .rvj-v.no.on { background: #ddd; border-color: #777; }
+#rv-sheet .rvj-v.unsure.on { background: #ffe0b0; border-color: #d80; }
+#rv-bar .rv-judge { border-color: #3570d0; color: #3570d0; }
+.rvj-mk { display: inline-block; width: 1em; color: #3570d0; }
+.rvj-mk.yes { color: #3a3; } .rvj-mk.no { color: #999; } .rvj-mk.unsure { color: #d80; }
 """
 NOTES_BUTTON = ' · <button id="notebtn" type="button">вычитка</button>'
 NOTES_JS = (resources.files("pdf2fb2") / "reader_notes.js").read_text("utf-8")

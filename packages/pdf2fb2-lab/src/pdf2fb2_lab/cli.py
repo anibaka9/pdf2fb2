@@ -122,7 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ho.add_argument("root", type=Path, help="папка набора с manifest.json")
     ho.add_argument("--work", type=Path, default=Path("~/books/bench-runs/work"))
-    ho.add_argument("--runs", type=Path, default=Path("~/books/bench-runs/holdout6"))
+    ho.add_argument(
+        "--runs", type=Path, help="куда сохранять (по умолчанию ~/books/bench-runs/<имя набора>)"
+    )
     ho.add_argument("--no-llm", action="store_true", help="конвейер без моделей, без судьи")
     ho.add_argument("--judge-pages", type=int, default=6, help="страниц на книгу (0 — без судьи)")
     ho.add_argument("--judge-usd", type=float, default=0.8, help="потолок трат судьи на прогон")
@@ -307,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         from pdf2fb2_lab import holdout as ho
 
         root = args.root.expanduser()
-        runs = args.runs.expanduser()
+        runs = (args.runs or Path("~/books/bench-runs") / root.name).expanduser()
         if not (root / "manifest.json").is_file():
             print(f"нет {root / 'manifest.json'}", file=sys.stderr)
             return 2

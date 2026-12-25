@@ -1,4 +1,5 @@
-"""Пулы и выбор отложенного набора holdout6 (этап 20, шаг 8; docs/reports/2026-12-24-holdout6.md).
+"""Пулы и выбор отложенного набора (holdout6 — этап 20, шаг 8, docs/reports/2026-12-24-holdout6.md;
+holdout7 — этап 23, docs/reports/2026-12-25-holdout7.md).
 
 Скачивает кандидатов из открытых источников, размечает их срезами (`holdout.profile` —
 только метаданные и счётчики) и выбирает книги случайно со стратификацией. Текст книг не
@@ -11,6 +12,11 @@
     uv run python -I -m pdf2fb2_lab.holdout_pool gutenberg 16  # и arxiv, wikisource, ia…
     uv run python -I -m pdf2fb2_lab.holdout_pool select gutenberg  # выбор по квоте
     uv run python -I -m pdf2fb2_lab.holdout_pool manifest  # ~/books/holdout6/manifest.json
+
+Набор — `--set <имя>` первым аргументом (по умолчанию holdout6): папка `~/books/<имя>`, зерно —
+из `SEEDS`, поэтому прежний набор остаётся воспроизводимым:
+
+    uv run python -I -m pdf2fb2_lab.holdout_pool --set holdout7 gutenberg 16
 
 Каталог Gutenberg — `gutcat` из `rdf-files.tar.bz2` (`~/books/reference/_dl/gut-rdf/`),
 индексы Викитеки — `wsidx`; оба пишутся в `_pool/`.
@@ -30,10 +36,22 @@ from pathlib import Path
 
 from pdf2fb2_lab.holdout import profile, sha256, stratified
 
-SEED = 2026122406
+SEEDS = {"holdout6": 2026122406, "holdout7": 2026122507}
+SET = "holdout6"
+SEED = SEEDS[SET]
 ROOT = Path("~/books/holdout6").expanduser()
 DL = ROOT / "_dl"
 POOL = ROOT / "_pool"
+
+
+def use_set(name: str) -> None:
+    """Переключить модуль на набор `name`: папка `~/books/<name>`, зерно `SEEDS[name]`."""
+    global SET, SEED, ROOT, DL, POOL
+    SET, SEED = name, SEEDS[name]
+    ROOT = Path("~/books").expanduser() / name
+    DL, POOL = ROOT / "_dl", ROOT / "_pool"
+
+
 UA = {"User-Agent": "pdf2fb2-research/0.1 (book converter test set)"}
 
 QUOTA = {
@@ -47,6 +65,9 @@ QUOTA = {
 }
 MAX_PAGES = 1000
 MAX_NOLAYER_PAGES = 120  # скан без слоя распознаёт VLM (~$0.0008/стр.) — бюджет шага
+# с 23c VLM распознаёт и скан с чужим плохим слоем (0066): для holdout7 тот же потолок —
+# на страницы, которые конвейер отдаст VLM (`ocrcount`, счётчик без чтения)
+WORK = Path("~/books/bench-runs/work").expanduser()
 GOLD_POOLS = ("gutenberg", "arxiv", "wikisource")
 # уже в рабочем, справочном и прежних отложенных наборах (плюс сверка по sha256 всех PDF)
 GUT_SKIP = {17161, 19153, 19237, 25623, 26373, 36227, 39273, 39573, 69914, 7825}
@@ -54,6 +75,7 @@ GUT_SKIP |= {30155, 33283, 35434, 39746, 41572, 55225}
 ARX_SKIP = {"1307.6726", "1501.04715", "1602.03379", "1712.02375", "1801.04109"}
 ARX_SKIP |= {"1905.07812", "2003.10935", "2410.13109", "1502.03167", "1706.03762"}
 ARX_SKIP |= {"2005.14165", "2303.12712"}
+ARX_SEEN: set[str] = set()  # из прежних наборов — `seen()`
 WS_SKIP = ("Низовой", "Источники малороссийской", "Источники_малороссийской")
 OS_SKIP = ("introduction-philosophy", "us-history", "u-s-history")
 
@@ -82,11 +104,37 @@ def known_hashes():
     if p.exists():
         return set(json.loads(p.read_text()))
     hs = {
-        sha256(f) for f in Path("~/books").expanduser().rglob("*.pdf") if "holdout6" not in f.parts
+        sha256(f) for f in Path("~/books").expanduser().rglob("*.pdf") if ROOT.name not in f.parts
     }
     POOL.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(sorted(hs)))
     return hs
+
+
+def seen():
+    """Источники книг прежних отложенных наборов (и переведённых из них) и справочного:
+    id Gutenberg и arXiv, индекс Викитеки, документ IA, ссылка, slug — чтобы новый набор их
+    не взял (sha256 не ловит другой отрезок той же книги Викитеки)."""
+    out: set[str] = set()
+    if SET == "holdout6":  # собран до этого фильтра: его выбор не меняется
+        return out
+    for m in sorted(Path("~/books").expanduser().glob("holdout*/manifest.json")):
+        if m.parent == ROOT:
+            continue
+        d = json.loads(m.read_text())
+        for b in d.get("books", []) + d.get("moved", []):
+            for k, v in b.get("origin", {}).items():
+                if k in ("gid", "index", "ident", "url", "slug"):
+                    out.add(f"{k}:{v}")
+                elif k == "aid":
+                    out.add(f"aid:{str(v).split('v')[0]}")
+    ref = Path("~/books/reference/manifest.toml").expanduser()
+    for url in re.findall(r'url = "([^"]+)"', ref.read_text() if ref.exists() else ""):
+        if g := re.search(r"gutenberg\.org/ebooks/(\d+)", url):
+            out.add(f"gid:{g.group(1)}")
+        elif a := re.search(r"arxiv\.org/abs/([^v/]+)", url):
+            out.add(f"aid:{a.group(1)}")
+    return out
 
 
 def newdir(name):
@@ -163,7 +211,12 @@ def gutcat():
 
 def gutenberg(n):
     cat = json.loads((POOL / "gutcat.json").read_text())
-    cands = [x for x in cat if x["lang"] == ["en"] and x["id"] not in GUT_SKIP]
+    skip = seen()
+    cands = [
+        x
+        for x in cat
+        if x["lang"] == ["en"] and x["id"] not in GUT_SKIP and f"gid:{x['id']}" not in skip
+    ]
     cands.sort(key=lambda x: x["id"])
     random.Random(SEED).shuffle(cands)
     have = done("gutenberg")
@@ -234,6 +287,8 @@ ARX_CATS = [
 
 def arxiv(n):
     """Случайные разделы, в каждом — случайные год (2008–2025) и три дня, случайная статья."""
+    global ARX_SEEN
+    ARX_SEEN = {k[4:] for k in seen() if k.startswith("aid:")}
     rng = random.Random(SEED + 1)
     cats = ARX_CATS[:]
     rng.shuffle(cats)
@@ -246,7 +301,7 @@ def arxiv(n):
         )
         time.sleep(4)
         ids = re.findall(r"<id>http://arxiv.org/abs/([^<]+)</id>", (s or b"").decode())
-        ids = [i for i in ids if i.split("v")[0] not in ARX_SKIP]
+        ids = [i for i in ids if i.split("v")[0] not in ARX_SKIP | ARX_SEEN]
         rng.shuffle(ids)
         for aid in ids[:4]:
             key = "arxiv-" + aid.replace("/", "_")
@@ -325,10 +380,13 @@ def wsidx():
 def wikisource(n, tries=40, min_run=15, max_run=40):
     """Случайные индексы с PDF; берётся окно до 40 страниц внутри самого длинного отрезка
     вычитанных (уровень 3–4) страниц, если он не короче 15."""
+    skip = seen()
     idx = sorted(
         t
         for t in json.loads((POOL / "wsidx.json").read_text())
-        if t.lower().endswith(".pdf") and not any(s in t for s in WS_SKIP)
+        if t.lower().endswith(".pdf")
+        and not any(s in t for s in WS_SKIP)
+        and f"index:{t}" not in skip
     )
     rng = random.Random(SEED + 2)
     got = len(done("wikisource"))
@@ -345,12 +403,14 @@ def wikisource(n, tries=40, min_run=15, max_run=40):
             prppiiprop="ids|title",
             prppiilimit="max",
         )
-        ids = [p["pageid"] for p in d.get("query", {}).get("proofreadpagesinindex", [])]
+        pp = d.get("query", {}).get("proofreadpagesinindex", [])
+        ids = [p["pageid"] for p in pp if p.get("pageid", 0) > 0]  # 0 — страницы ещё нет
         qual = {}
         for j in range(0, len(ids), 50):
             r = ws(action="query", prop="proofread", pageids="|".join(map(str, ids[j : j + 50])))
-            for v in r["query"]["pages"].values():
-                tail = v["title"].rsplit("/", 1)[-1]
+            pages = r.get("query", {}).get("pages", {})
+            for v in pages.values() if isinstance(pages, dict) else pages:
+                tail = v.get("title", "").rsplit("/", 1)[-1]
                 if tail.isdigit():
                     qual[int(tail)] = v.get("proofread", {}).get("quality")
         good = sorted(k for k, v in qual.items() if v in (3, 4))
@@ -471,6 +531,7 @@ def wsparse(dd: Path) -> None:
 
 def ia(n, lang):
     """Случайный год 1800–1925 (общественное достояние), случайный документ с «Text PDF»."""
+    skip = seen()
     rng = random.Random(f"{SEED}:ia:{lang}")
     got, tries = len(done(f"ia-{lang}")), 0
     while got < n and tries < 25:
@@ -492,6 +553,8 @@ def ia(n, lang):
             continue
         ident = rng.choice(docs)["identifier"]
         key = f"ia-{lang}-{tries:02d}"
+        if f"ident:{ident}" in skip:
+            continue
         if (DL / key).exists():
             got += key in done(f"ia-{lang}")
             continue
@@ -516,6 +579,7 @@ def ia(n, lang):
 def mccme(n):
     html = (fetch("https://www.mccme.ru/free-books/", timeout=90) or b"").decode("utf-8", "replace")
     links = sorted(set(re.findall(r'href="([^"]+\.pdf)"', html, re.I)))
+    skip = seen()
     rng = random.Random(SEED + 3)
     rng.shuffle(links)
     got = len(done("mccme"))
@@ -526,6 +590,8 @@ def mccme(n):
         if (DL / key).exists():
             continue
         url = urllib.parse.urljoin("https://www.mccme.ru/free-books/", href)
+        if f"url:{url}" in skip:
+            continue
         dd = newdir(key)
         pdf = fetch(url, dd / "book.pdf", timeout=600)
         time.sleep(2)
@@ -540,13 +606,13 @@ def openstax(n):
         "high_resolution_pdf_url,book_state&limit=250",
         timeout=90,
     )
-    items = []
+    items, skip = [], seen()
     for x in json.loads(s or b"{}").get("items", []):
         meta = x.get("meta") or {}
         url = x.get("high_resolution_pdf_url")
         slug = meta.get("slug") or ""
         if x.get("book_state") == "live" and meta.get("locale") == "en" and url:
-            if not any(k in slug for k in OS_SKIP):
+            if not any(k in slug for k in OS_SKIP) and f"slug:{slug}" not in skip:
                 items.append({"slug": slug, "url": url})
     items.sort(key=lambda x: x["slug"])
     print("openstax:", len(items), flush=True)
@@ -572,6 +638,8 @@ def openstax(n):
 def cands(pool):
     p = POOL / f"{pool}.jsonl"
     rows = [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+    q = POOL / f"{pool}.ocr.json"  # нет файла (holdout6) — отсев как прежде
+    ocr = json.loads(q.read_text()) if q.exists() else {}
     out = []
     for r in rows:
         pr = r.get("profile")
@@ -579,8 +647,37 @@ def cands(pool):
             continue
         if pr["scan"] == "nolayer" and pr["pages"] > MAX_NOLAYER_PAGES:
             continue
+        if ocr.get(r["id"], 0) > MAX_NOLAYER_PAGES:
+            continue
         out.append(r)
     return out
+
+
+def ocrcount(pool):
+    """Сколько страниц каждого кандидата-скана конвейер отдаст VLM: сканы без слоя
+    (`pages_to_ocr`) и страницы чужого плохого слоя (`foreign_layer`, tesseract выборки).
+    Только счётчики — в `_pool/<pool>.ocr.json`; `cands` отсеивает больше MAX_NOLAYER_PAGES.
+    Извлечение — в общий кэш этапов (`WORK`), тяжёлое: запускать под общей блокировкой."""
+    from pdf2fb2.extract.ocr import pages_to_ocr
+    from pdf2fb2.pipeline import Job
+
+    p = POOL / f"{pool}.ocr.json"
+    got = json.loads(p.read_text()) if p.exists() else {}
+    rows = [json.loads(x) for x in (POOL / f"{pool}.jsonl").read_text().splitlines()]
+    for r in rows:
+        pr = r.get("profile") or {}
+        if r["id"] in got or r.get("error") or r.get("dup") or pr.get("scan") == "no":
+            continue
+        if not 4 <= pr.get("pages", 0) <= MAX_PAGES:
+            continue
+        job = Job(ROOT / r["pdf"], WORK)
+        doc = job.extract()
+        lc = job.layer(doc)
+        got[r["id"]] = len(set(pages_to_ocr(doc)) | set(lc.pages))
+        print(
+            pool, r["id"], "стр.", len(doc.pages), "в VLM", got[r["id"]], lc.agreement, flush=True
+        )
+        p.write_text(json.dumps(got, indent=1))
 
 
 def stratum(r):
@@ -728,10 +825,10 @@ def manifest():
                 }
             )
     m = {
-        "name": "holdout6",
+        "name": SET,
         "created": time.strftime("%Y-%m-%d"),
         "seed": SEED,
-        "rule": "не читать: только сводные цифры (docs/reports/2026-12-24-holdout6.md)",
+        "rule": "не читать: только сводные цифры (docs/guides/holdout.md)",
         "quota": QUOTA,
         "books": books,
     }
@@ -746,14 +843,18 @@ def manifest():
 
 
 if __name__ == "__main__":
-    cmd, args = sys.argv[1], sys.argv[2:]
+    argv = sys.argv[1:]
+    if argv[:1] == ["--set"]:
+        use_set(argv[1])
+        argv = argv[2:]
+    cmd, args = argv[0], argv[1:]
     if cmd == "ia":
         ia(int(args[0]), args[1])
     elif cmd in ("gutenberg", "arxiv", "wikisource", "mccme", "openstax"):
         globals()[cmd](int(args[0]))
     elif cmd == "cut":
         cut(args[0], args[1], int(args[2]), int(args[3]))
-    elif cmd in ("select", "wsgold"):
+    elif cmd in ("select", "wsgold", "ocrcount"):
         globals()[cmd](args[0])
     elif cmd == "wsparse":  # папка с gold.wiki и index.json: эталон заново, без {{ВАР}}
         wsparse(Path(args[0]).expanduser())

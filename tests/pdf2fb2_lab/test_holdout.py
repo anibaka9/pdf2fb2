@@ -179,3 +179,28 @@ def test_cli_holdout_no_llm(tmp_path, book_pdf):
     s = json.loads(sp.read_text(encoding="utf-8"))
     assert s["headline"]["books"] == 1 and not s["llm"]
     assert (runs / sp.name.replace(".json", ".md")).is_file()
+
+
+def test_pool_set_and_seen(tmp_path, monkeypatch):
+    """`--set`: папка и зерно набора; источники прежних наборов отсеиваются, а у holdout6
+    (собран до этого фильтра) — нет."""
+    from pdf2fb2_lab import holdout_pool as hp
+
+    for name in ("SET", "SEED", "ROOT", "DL", "POOL"):  # use_set меняет их — вернуть после
+        monkeypatch.setattr(hp, name, getattr(hp, name))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    old = tmp_path / "books" / "holdout6"
+    old.mkdir(parents=True)
+    books = [{"origin": {"gid": 2745, "aid": "1407.2662v3", "index": "Индекс:X.pdf"}}]
+    moved = [{"origin": {"url": "https://example.org/a.pdf"}}]
+    (old / "manifest.json").write_text(json.dumps({"books": books, "moved": moved}))
+    hp.use_set("holdout7")
+    assert hp.ROOT == tmp_path / "books" / "holdout7" and hp.SEED == hp.SEEDS["holdout7"]
+    assert hp.seen() == {
+        "gid:2745",
+        "aid:1407.2662",
+        "index:Индекс:X.pdf",
+        "url:https://example.org/a.pdf",
+    }
+    hp.use_set("holdout6")
+    assert hp.seen() == set()

@@ -100,10 +100,13 @@ class Ctx:
             self._margin_cache[ln.id] = m
         return m
 
-    def line_size(self, lid: str) -> float | None:
+    def line(self, lid: str) -> Line | None:
         if not self._lines:
             self._lines = {ln.id: ln for ln in self.doc.lines}
-        ln = self._lines.get(lid)
+        return self._lines.get(lid)
+
+    def line_size(self, lid: str) -> float | None:
+        ln = self.line(lid)
         return ln.size if ln else None
 
 
@@ -844,14 +847,23 @@ def _strip_label(inl: list[Inline], label: str) -> None:
             return
     first = _first_text(inl)
     if first is not None:
-        first.text = re.sub(rf"^\s*{re.escape(label)}[\s.)]*", "", first.text, count=1)
+        lab = re.escape(label)
+        first.text = re.sub(rf"^\s*(\[{lab}\]|{lab})[\s.)]*", "", first.text, count=1)
 
 
 _BLOCK_END = re.compile(
     r"^(литература|библиография|список литературы|references|bibliography|works cited)\.?$",
     re.I,
 )
-NOTES_TITLE = re.compile(r"^(примечания|комментарии|сноски|notes|endnotes|end notes)\.?$", re.I)
+# «Notes to Volume I.», «Примечания к главе 3», «FOOTNOTES:» — тоже заголовок блока (23g)
+NOTES_TITLE = re.compile(
+    r"^(примечания|комментарии|сноски|notes|endnotes|end notes|footnotes)"
+    r"(\s+(to|on|к)\s+\S.{0,60})?[.:]?$",
+    re.I,
+)
+# метка Gutenberg «[12]»: в начале примечания и обычным кеглем в тексте (23g)
+_BRACKET_START = re.compile(r"^\s*\[(\d{1,4})\]")
+_BRACKET_REF = re.compile(r"\[(\d{1,4})\]")
 
 
 def _plain(inl: list[Inline]) -> str:
@@ -873,8 +885,77 @@ def _lead_label(inl: list[Inline]) -> str | None:
         t = _plain(head.children).strip()
         if _NOTE_LABEL.match(t):
             return t
-    m = _NOTE_START.match(_plain(inl))
+    text = _plain(inl)
+    m = _NOTE_START.match(text) or _BRACKET_START.match(text)
     return m.group(1) if m else None
+
+
+def _label_key(t: str) -> str:
+    """Надстрочная метка «1)», «(1)», «[1]» — та же метка «1» (23g: Einstein, Gutenberg)."""
+    return t.strip().strip("()[]").strip()
+
+
+def _split_bracket_notes(paras: list[Item], nxt: int, ctx: Ctx) -> list[Item]:
+    """Абзацы блока примечаний «[N] …»: несколько примечаний, слитых в один абзац
+    («[1] … [2] … [5] …» — строки PDF без отступа), разрезать перед строкой, которая
+    начинается со следующей по порядку метки. Куски собираются из своих строк заново."""
+    out: list[Item] = []
+    for para_ in paras:
+        lines = [ctx.line(lid) for lid in para_.sources]
+        if para_.kind != "para" or para_.subtitle or None in lines:
+            out.append(para_)
+            continue
+        groups: list[list[Line]] = []
+        for ln in lines:
+            m = _BRACKET_START.match(ln.text)  # type: ignore[union-attr]
+            if m and int(m.group(1)) == nxt:
+                nxt += 1
+                groups.append([ln])  # type: ignore[list-item]
+            elif groups:
+                groups[-1].append(ln)  # type: ignore[arg-type]
+            else:
+                groups.append([ln])  # type: ignore[list-item]
+        if len(groups) == 1:
+            out.append(para_)
+            continue
+        for g in groups:
+            piece = Item("para")
+            for ln in g:
+                _append_line(piece, ln, ln.page, {}, ctx)
+            out.append(piece)
+    return out
+
+
+def _demote(h: Item, after: list[Item], ctx: Ctx) -> Item | None:
+    """Заголовок по оформлению посреди блока примечаний «[N]» (строка прописными в тексте
+    примечания: надпись, слово-рубрика), если через 1–3 абзаца без заголовков идёт
+    примечание «[N] …», — снова абзац из своих строк."""
+    lines = [ctx.line(lid) for lid in h.sources]
+    if not lines or None in lines:
+        return None
+    for it in after:
+        if it.kind != "para" or it.subtitle:
+            return None
+        if _BRACKET_START.match(_plain(it.inlines)):
+            break
+    else:
+        return None
+    out = Item("para")
+    for ln in lines:
+        _append_line(out, ln, ln.page, {}, ctx)  # type: ignore[union-attr]
+    ctx.stats["endnote_headings_demoted"] += 1
+    return out
+
+
+def _rejoin(a: Item, b: Item, ctx: Ctx) -> Item:
+    """Абзац из строк двух абзацев подряд — заново, со склейкой переносов."""
+    lines = [ctx.line(lid) for lid in a.sources + b.sources]
+    if None in lines:
+        return a
+    out = Item("para")
+    for ln in lines:
+        _append_line(out, ln, ln.page, {}, ctx)  # type: ignore[union-attr]
+    return out
 
 
 def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
@@ -884,6 +965,7 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
     scope_start = 0  # с какого элемента out искать маркеры
     i = 0
     n_block = 0
+    last = 0  # последняя метка прошлого блока: нумерация бывает сквозной по книге (Einstein)
     while i < len(items):
         it = items[i]
         title = _plain(it.inlines).strip() if it.kind == "para" else ""
@@ -897,13 +979,32 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
         # (или с меткой не по порядку — нумерованный список внутри сноски) продолжает сноску,
         # если набран тем же кеглем; заголовок «ЛИТЕРАТУРА» или смена кегля — конец блока
         j = i + 1
+        first = items[j] if j < len(items) and items[j].kind == "para" else None
+        first_label = _lead_label(first.inlines) if first is not None else None
+        start = int(first_label) if first_label and first_label.isdigit() else 1
+        if start != 1 and start <= last:  # сквозная нумерация растёт; пропуск — не беда
+            start = 1
+        bracket = first is not None and bool(_BRACKET_START.match(_plain(first.inlines)))
+        if bracket:
+            k = j
+            while k < len(items):
+                if items[k].kind == "heading":
+                    demoted = _demote(items[k], items[k + 1 : k + 4], ctx)
+                    if demoted is not None:  # «GRANNO.» внутри примечания — не заголовок
+                        items = items[:k] + [demoted] + items[k + 1 :]
+                if items[k].kind != "para" or items[k].subtitle:
+                    break
+                k += 1
+            items = items[:j] + _split_bracket_notes(items[j:k], start, ctx) + items[k:]
         notes: list[tuple[str, list[Item]]] = []
-        expect = 1
+        expect = start
         note_size: float | None = None
         while j < len(items) and items[j].kind == "para" and not items[j].subtitle:
             para_ = items[j]
             text = _plain(para_.inlines).strip()
-            if _BLOCK_END.match(text) or (text.isupper() and len(text) < 60):
+            caps = text.isupper() and len(text) < 60 and sum(c.isalpha() for c in text) >= 3
+            caps = caps and not bracket  # у «[N]» блок кончается заголовком или сбоем порядка
+            if _BLOCK_END.match(text) or caps:  # «V. 703.» — не заголовок (mythology)
                 break
             size = ctx.line_size(para_.sources[0]) if para_.sources else None
             label = _lead_label(para_.inlines)
@@ -924,7 +1025,10 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
             elif (
                 notes and size is not None and note_size is not None and abs(size - note_size) < 0.3
             ):
-                notes[-1][1].append(para_)
+                if bracket:  # «[N]» без отступа: строка-продолжение — та же фраза (N4)
+                    notes[-1][1][-1] = _rejoin(notes[-1][1][-1], para_, ctx)
+                else:
+                    notes[-1][1].append(para_)
             else:
                 break
             j += 1
@@ -943,7 +1047,8 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
             content = [Para(_sanitize_inlines(p.inlines), p.sources) for p in paras]
             ctx.notes.append(Note(nid, label, content))
             ctx.stats["endnotes"] += 1
-        linked = _link_refs(out[scope_start:], ids, ctx)
+        last = expect - 1
+        linked = _link_refs(out[scope_start:], ids, ctx, bracket=bracket)
         ctx.stats["endnote_refs"] += linked
         if it.kind == "para":
             for sid in it.sources:
@@ -955,17 +1060,36 @@ def _endnotes(items: list[Item], ctx: Ctx) -> list[Item]:
     return out
 
 
-def _link_refs(items: list[Item], ids: dict[str, str], ctx: Ctx) -> int:
-    """Надстрочные метки в абзацах -> NoteRef; каждая метка — один раз, по порядку."""
+def _link_refs(items: list[Item], ids: dict[str, str], ctx: Ctx, bracket: bool = False) -> int:
+    """Надстрочные метки в абзацах -> NoteRef; каждая метка — один раз, по порядку.
+    `bracket` — у блока метки «[N]»: ссылки в тексте — «[N]» обычным кеглем (Gutenberg)."""
     left = dict(ids)
     n = 0
+
+    def brackets(x: Text) -> list[Inline]:
+        nonlocal n
+        res: list[Inline] = []
+        pos = 0
+        for m in _BRACKET_REF.finditer(x.text):
+            if m.group(1) not in left:
+                continue
+            if m.start() > pos:
+                res.append(Text(x.text[pos : m.start()]))
+            res.append(NoteRef(left.pop(m.group(1)), m.group(1)))
+            n += 1
+            pos = m.end()
+        if not res:
+            return [x]
+        if pos < len(x.text):
+            res.append(Text(x.text[pos:]))
+        return res
 
     def walk(xs: list[Inline]) -> list[Inline]:
         nonlocal n
         res: list[Inline] = []
         for x in xs:
             if isinstance(x, Styled) and x.style == "sup":
-                t = _plain(x.children).strip()
+                t = _label_key(_plain(x.children))
                 if t in left:
                     res.append(NoteRef(left.pop(t), t))
                     n += 1
@@ -980,6 +1104,9 @@ def _link_refs(items: list[Item], ids: dict[str, str], ctx: Ctx) -> int:
                         res.append(Text(m.group(2)))
                     n += 1
                     continue
+            if bracket and isinstance(x, Text) and "[" in x.text:
+                res += brackets(x)
+                continue
             res.append(x)
         return res
 

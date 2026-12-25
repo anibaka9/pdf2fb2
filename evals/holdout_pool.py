@@ -27,7 +27,7 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
-from pdf2fb2.holdout import profile, sha256, stratified
+from pdf2fb2.lab.holdout import profile, sha256, stratified
 
 SEED = 2026122406
 ROOT = Path("~/books/holdout6").expanduser()
@@ -569,7 +569,7 @@ def coverage(gold, pdf):
     """Доля слов эталона (от 4 букв), которые есть в слое PDF: эталон — та же книга?"""
     import pymupdf
 
-    from pdf2fb2.refeval import toks
+    from pdf2fb2.lab.refeval import toks
 
     words = set()
     with pymupdf.open(pdf) as d:
@@ -580,7 +580,7 @@ def coverage(gold, pdf):
 
 
 def try_gold(r):
-    from pdf2fb2 import refgold
+    from pdf2fb2.lab import refgold
 
     pr = r["profile"]
     if r["pool"] == "gutenberg":

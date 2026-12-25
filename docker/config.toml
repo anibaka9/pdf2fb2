@@ -1,4 +1,4 @@
-# Конфиг сервиса в контейнере (поверх пакетного src/pdf2fb2/config.toml).
+# Конфиг сервиса в контейнере (поверх пакетного src/pdf2fb2/llm/config.toml).
 [api]
 key_file = "/secrets/opencode.key"
 ledger = "/data/spend.jsonl"

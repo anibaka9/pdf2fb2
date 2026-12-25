@@ -6,9 +6,9 @@ import re
 import tomllib
 from pathlib import Path
 
-from pdf2fb2 import checks
+from pdf2fb2.checks import report as checks
 from pdf2fb2.cli import build_parser
-from pdf2fb2.llm import DEFAULT_CONFIG
+from pdf2fb2.llm.client import DEFAULT_CONFIG
 
 ROOT = Path(__file__).resolve().parents[1]
 REF = ROOT / "docs" / "reference"
@@ -70,6 +70,6 @@ def test_checks_doc_thresholds():
     wrong = [
         (m, n, v)
         for m, n, v in rows
-        if str(getattr(importlib.import_module(f"pdf2fb2.{m}"), n)) != v.strip()
+        if str(getattr(importlib.import_module(f"pdf2fb2.checks.{m}"), n)) != v.strip()
     ]
     assert wrong == []

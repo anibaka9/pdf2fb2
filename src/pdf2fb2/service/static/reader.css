@@ -1,0 +1,26 @@
+body { font: 18px/1.55 Georgia, 'PT Serif', serif; max-width: 42em; margin: 2em auto;
+  padding: 0 1em; color: #222; background: #fdfcf8; }
+nav.top { font: 14px system-ui, sans-serif; color: #777; }
+nav.toc { font-size: .95em; border-bottom: 1px solid #ddd; margin-bottom: 2em; }
+nav.toc ul { list-style: none; padding-left: 1.2em; } nav.toc > ul { padding-left: 0; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; } h1.book { text-align: center; }
+p { margin: 0; text-indent: 1.5em; } p.subtitle { text-align: center; font-weight: bold;
+  margin: 1em 0; text-indent: 0; }
+.title p { text-indent: 0; }
+.epigraph { margin: 1em 0 1em 40%; font-style: italic; }
+blockquote { margin: 1em 2em; }
+.author { text-align: right; font-style: italic; text-indent: 0; }
+.poem { margin: 1em 2em; } .stanza { margin-bottom: .8em; } .v { text-indent: 0; }
+figure { text-align: center; margin: 1em 0; } img { max-width: 100%; height: auto; }
+table { border-collapse: collapse; margin: 1em auto; font-size: .9em; }
+/* широкая таблица прокручивается в своей рамке: иначе телефон уменьшает всю страницу */
+table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; }
+body { overflow-wrap: break-word; }
+td, th { border: 1px solid #bbb; padding: .2em .5em; vertical-align: top; }
+a.note { text-decoration: none; } a.note sup { font-size: .75em; }
+.notes { margin-top: 3em; border-top: 1px solid #ccc; font-size: .9em; }
+.notes section { margin: .6em 0; } .notes .label { font-weight: bold; }
+:target { background: #fff3b0; }
+.annotation { font-style: italic; margin: 1em 0 2em; }
+.cover { text-align: center; }
+.cover img { max-height: 70vh; }

@@ -40,6 +40,9 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# тесты разложены по подпакетам, как код; `build` по умолчанию в norecursedirs pytest (папка
+# сборки) — здесь это tests/build, тесты сборки книги
+norecursedirs = [".*", "__pycache__", "*.egg", "dist", "venv", "node_modules"]
 # быстрый прогон по умолчанию — без `slow` и `layout`; все тесты — `pytest -m ""`
 # (`./check --full`). Подмена модели разметки для остальных — tests/conftest.py.
 addopts = ["-m", "not slow and not layout", "--strict-markers"]
@@ -50,5 +53,3 @@ markers = [
     "slow: полный convert, bench, mutate, holdout — сквозные прогоны",
 ]
 
-[tool.ruff.lint.per-file-ignores]
-"src/pdf2fb2/service.py" = ["E501"]  # HTML-шаблон страницы

@@ -232,13 +232,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  … ещё {len(doc.toc) - 30} пунктов оглавления")
         return 0
     if args.command == "spend":
-        from pdf2fb2.llm import Client
+        from pdf2fb2.llm.client import Client
 
         c = Client()
         print(f"потрачено ${c.spent():.4f} из ${c.budget:.2f} (журнал {c.ledger})")
         return 0
     if args.command == "bench":
-        from pdf2fb2 import bench as b
+        from pdf2fb2.lab import bench as b
 
         samples = args.samples.expanduser()
         pdfs = b.find_pdfs(args.paths or [samples])
@@ -274,17 +274,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nитог: {path}")
         return 0
     if args.command == "refgold":
-        from pdf2fb2 import refgold
+        from pdf2fb2.lab import refgold
 
         refgold.build_all(args.root.expanduser(), args.names or None)
         return 0
     if args.command == "synth":
-        from pdf2fb2 import synth
+        from pdf2fb2.lab import synth
 
         synth.build_all(args.root.expanduser(), args.names or None)
         return 0
     if args.command == "refeval":
-        from pdf2fb2 import refeval
+        from pdf2fb2.lab import refeval
 
         r = refeval.score(args.fb2, args.gold)
         ex = r.pop("examples", {})
@@ -295,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {x}")
         return 0
     if args.command == "assertions":
-        from pdf2fb2 import assertions as asr
+        from pdf2fb2.lab import assertions as asr
 
         parsed = asr.parse(args.file.read_text(encoding="utf-8"), asr.known_classes())
         for e in parsed.errors:
@@ -309,8 +309,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"выполнено {sum(r.ok for r in results)} из {len(results)}")
         return 1 if parsed.errors else 0
     if args.command == "mutate":
-        from pdf2fb2 import bench as b
-        from pdf2fb2 import mutate as m
+        from pdf2fb2.lab import bench as b
+        from pdf2fb2.lab import mutate as m
 
         samples = Path("~/books/samples").expanduser()
         paths = args.paths or [samples / f"{x}.pdf" for x in m.DEFAULT_BOOKS]
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"каталог: полнота записана для {m.update_catalog(result)} классов")
         return 0
     if args.command == "judge":
-        from pdf2fb2 import judge as jg
+        from pdf2fb2.lab import judge as jg
 
         fb2 = args.fb2 or args.pdf.with_suffix(".fb2")
         if not args.pdf.is_file() or not fb2.is_file():
@@ -373,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
     if args.command == "holdout":
-        from pdf2fb2 import holdout as ho
+        from pdf2fb2.lab import holdout as ho
 
         root = args.root.expanduser()
         runs = args.runs.expanduser()
@@ -422,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return send(args.pdf, args.server, args.output, args.timeout, shelf=args.shelf)
     if args.command == "serve":
-        from pdf2fb2.service import serve as run
+        from pdf2fb2.service.server import serve as run
 
         run(args.data, args.host, args.port, llm=not args.no_llm)
         return 0
@@ -430,14 +430,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _review_notes(args) -> int:
-    from pdf2fb2 import notes as nt
+    from pdf2fb2.lab import notes as nt
 
     folder = args.folder.expanduser()
     data = args.data.expanduser()
     if args.action == "make":
         nt.make(folder, data, seed=args.seed, judge=not args.no_judge)
     elif args.action == "make-book":
-        from pdf2fb2.judge import parse_pages
+        from pdf2fb2.lab.judge import parse_pages
 
         if not args.book or not args.pages:
             print("make-book: нужны --book и --pages")

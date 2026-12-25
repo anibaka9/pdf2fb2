@@ -4,13 +4,32 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import shutil
 from pathlib import Path
 
 import pymupdf
 import pytest
 
-from pdf2fb2 import extract as _extract
+from pdf2fb2.extract import textlayer as _extract
+from pdf2fb2.llm.client import Reply
+from pdf2fb2.model.book import (
+    Binary,
+    Book,
+    Cell,
+    Cite,
+    Epigraph,
+    Image,
+    Note,
+    NoteRef,
+    Para,
+    Poem,
+    Section,
+    Styled,
+    Table,
+    Text,
+    para,
+)
 
 # --- модель разметки и внешние программы в тестах (этап 24b) ----------------------------
 # Маркеры — в pyproject.toml. Модель разметки PyMuPDF (ONNX, все ядра) — самое дорогое
@@ -212,3 +231,81 @@ def scan_text_pdf(tmp_path: Path) -> Path:
     path = tmp_path / "scan_text.pdf"
     doc.save(path)
     return path
+
+
+# --- общие для тестов разных папок: книги в памяти и поддельный клиент модели -----------
+
+# минимальный валидный PNG 1×1
+PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
+)
+
+
+def sample_book() -> Book:
+    return Book(
+        title="Тестовая книга",
+        lang="ru",
+        cover_id="cover.png",
+        binaries=[Binary("cover.png", "image/png", PNG)],
+        sections=[
+            Section(
+                title=[para("Глава 1")],
+                epigraphs=[Epigraph([para("Эпиграф")], [para("Автор")])],
+                content=[
+                    Image("cover.png", "рисунок"),
+                    Para(
+                        [
+                            Text("Текст со "),
+                            Styled("emphasis", [Text("сноской")]),
+                            NoteRef("n1", "1"),
+                            Text(" и x"),
+                            Styled("sup", [Text("2")]),
+                            Text("\x0c."),  # управляющий символ из PDF должен уйти
+                        ],
+                        ["p1:b1"],
+                    ),
+                    Table([[Cell([Text("a")], header=True), Cell([Text("b")])]]),
+                    Cite([para("цитата")], [para("подпись")]),
+                    Poem([[para("строка 1"), para("строка 2")]]),
+                    Section(title=[para("1.1")], content=[para("вложенный")]),
+                    para("абзац после подсекции"),
+                ],
+            ),
+            Section(title=[para("Пустая глава")]),
+        ],
+        notes=[Note("n1", "1", [para("Текст сноски")])],
+    )
+
+
+def paged_book() -> Book:
+    return Book(
+        title="Книга <с> «кавычками»",
+        lang="ru",
+        binaries=[Binary("img1.png", "image/png", PNG)],
+        sections=[
+            Section(
+                title=[para("Глава 1", "p0000l001")],
+                content=[
+                    para("Первый абзац.", "p0000l002", "p0000l003"),
+                    # абзац переходит на стр. 2; своих абзацев на стр. 2 нет
+                    Para([Text("Длинный абзац"), NoteRef("n1_1", "1")], ["p0000l004", "p0001l001"]),
+                    Image("img1.png", "рисунок", sources=["img:p2:100"]),
+                    para("Ещё на стр. 3.", "p0002l005"),
+                    Section(title=[para("1.1", "p0004l001")], content=[para("вложенный")]),
+                ],
+            ),
+        ],
+        notes=[Note("n1_1", "1", [para("Текст сноски.", "p0000l040")])],
+    )
+
+
+class FakeClient:
+    def __init__(self, answer):
+        self.answer = answer
+        self.prompts: list[str] = []
+
+    def chat(self, stage, prompt, system=None, **kw):
+        self.prompts.append(prompt)
+        data = self.answer(stage, prompt)
+        return Reply(text=json.dumps(data, ensure_ascii=False), cost=0.001, cached=False)

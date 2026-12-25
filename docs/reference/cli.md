@@ -1,6 +1,6 @@
 # Команды CLI
 
-*Собрано 2026-12-25 (этап 24k) из `pdf2fb2 --help`, справки подкоманд и `src/pdf2fb2/cli.py`, `client.py`; правится вместе с `cli.py`. Как пользоваться командами лаборатории — [`docs/guides/`](../guides/development.md).*
+*Собрано 2026-12-25 (этап 24k) из `pdf2fb2 --help`, справки подкоманд и `src/pdf2fb2/cli.py`, `src/pdf2fb2/client.py`; правится вместе с `cli.py`. Как пользоваться командами лаборатории — [`docs/guides/`](../guides/development.md).*
 
 Запуск — `uv run pdf2fb2 <команда>`. `pdf2fb2 --version` — версия пакета. Команды `judge`, `synth`, `holdout` и `review-notes` требуют зависимостей лаборатории: `uv sync --extra lab`, запуск — `uv run --extra lab pdf2fb2 …`.
 

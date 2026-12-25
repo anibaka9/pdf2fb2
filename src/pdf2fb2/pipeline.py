@@ -10,11 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from pdf2fb2 import checks
-from pdf2fb2.build import Built, build
-from pdf2fb2.extract import BODY, Doc, extract
-from pdf2fb2.fb2 import write
-from pdf2fb2.ocr import finish, ocr_doc, pages_to_ocr
+from pdf2fb2.build.rules import Built, build
+from pdf2fb2.checks import report as checks
+from pdf2fb2.extract.ocr import finish, ocr_doc, pages_to_ocr
+from pdf2fb2.extract.textlayer import extract
+from pdf2fb2.model.ir import BODY, Doc
+from pdf2fb2.output.fb2 import write
 
 # версия этапа: меняется вместе с логикой — старый кэш тогда не используется
 EXTRACT_VERSION = "10"
@@ -116,7 +117,7 @@ class Job:
 
 def _client(job: Job, llm: bool):
     """Клиент моделей; None и причина, если моделей нет."""
-    from pdf2fb2.llm import Client
+    from pdf2fb2.llm.client import Client
 
     if not llm:
         return None, ""
@@ -130,7 +131,7 @@ def quick_profile(job: Job, client, doc: Doc | None = None):
     """Профиль по началу книги. При загрузке и в сборке запрос к модели один и тот же —
     второй раз ответ берётся из кэша. `doc` — полный IR скана, распознанный VLM: по нему
     профиль точнее, чем по tesseract, и это стоит ещё одного дешёвого вызова."""
-    from pdf2fb2.profile import make_profile
+    from pdf2fb2.stages.profile import make_profile
 
     quick = job.quick()
     if doc is not None and any(p.ocr for p in quick.pages):
@@ -142,8 +143,8 @@ def quick_profile(job: Job, client, doc: Doc | None = None):
 def quick_info(pdf: Path, work_root: Path, llm: bool = True) -> tuple[str, str]:
     """Название и авторы сразу после загрузки (этап 13): модель по началу книги, без
     модели или без бюджета — метаданные PDF. Пустая строка — не нашлось."""
-    from pdf2fb2.build import doc_authors, doc_title
-    from pdf2fb2.llm import BudgetExceeded
+    from pdf2fb2.build.rules import doc_authors, doc_title
+    from pdf2fb2.llm.client import BudgetExceeded
 
     job = Job(pdf, work_root)
     doc = job.quick()
@@ -164,8 +165,8 @@ def quick_info(pdf: Path, work_root: Path, llm: bool = True) -> tuple[str, str]:
 
 def _review(job: Job, doc: Doc, book, report: checks.Report, pdf: Path, client, structure, stage):
     """Этап 18: замечания модели-рецензента. Без моделей — пропуск; книгу не меняет."""
-    from pdf2fb2.llm import BudgetExceeded
-    from pdf2fb2.review import review
+    from pdf2fb2.llm.client import BudgetExceeded
+    from pdf2fb2.stages.review import review
 
     if client is None:
         return checks.Check("рецензент", checks.OK, "пропущен: без моделей"), [], []
@@ -181,7 +182,7 @@ def _review(job: Job, doc: Doc, book, report: checks.Report, pdf: Path, client, 
 def _repair(job: Job, doc: Doc, book, pdf: Path, client, built, notes, stage):
     """Этап 19: переделка разорванных таблиц (VLM + проверка кодом + откат). Без моделей —
     пропуск с замечанием в отчёте."""
-    from pdf2fb2 import repair
+    from pdf2fb2.stages import repair
 
     if client is None:
         return repair.Result(skipped="без моделей")
@@ -224,11 +225,11 @@ def assemble(doc: Doc, pdf: Path, client=None, prof=None, stage=None) -> Assembl
     """Сборка (с правкой заголовков и видами блоков), профиль и вычитка — то, что `convert`
     делает между распознаванием и проверками. Без клиента — только правила (бесплатно);
     так же собирает книгу `mutate` для мутационного тестирования проверок."""
-    from pdf2fb2 import blocks, structure
-    from pdf2fb2.build import doc_title
-    from pdf2fb2.llm import BudgetExceeded
-    from pdf2fb2.profile import apply_profile
-    from pdf2fb2.proofread import proofread
+    from pdf2fb2.build.rules import doc_title
+    from pdf2fb2.llm.client import BudgetExceeded
+    from pdf2fb2.stages import blocks, structure
+    from pdf2fb2.stages.profile import apply_profile
+    from pdf2fb2.stages.proofread import proofread
 
     def mark(name: str):
         return stage(name) if stage is not None else None
@@ -290,7 +291,7 @@ def convert(
     job = Job(pdf, work_root)
     doc = job.extract(force=force, progress=stage("разметка"))
     extra = []
-    from pdf2fb2.llm import BudgetExceeded
+    from pdf2fb2.llm.client import BudgetExceeded
 
     client, why = _client(job, llm)
     if why:

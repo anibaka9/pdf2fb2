@@ -1,17 +1,21 @@
 """Сервис: загрузка PDF через веб, очередь конвертации, отчёты, OPDS-каталог готовых книг.
 
+Полки: личные книги человека (по умолчанию) и книги для вычитки и оценок (`shelf="eval"`,
+загружает инструмент оценок: `submit --shelf eval`). Оценочные не попадают в OPDS и в
+«пересобрать все» (замечания и слой судьи привязаны к их сборке); на главной они — свёрнутым
+списком ниже личных. Вычитка полку не требует: личная книга тоже может быть в задании.
+
 Только стандартная библиотека: сервис для одного человека внутри tailnet, за Caddy, который
 снимает префикс пути (`/pdf2fb2/…` → `/…`), поэтому все ссылки на страницах — относительные.
 
 Данные (`--data`, в контейнере `/data`):
-    jobs/<id>.json       задание: имя, статус, этап и прогресс, итог проверок, ошибка
+    jobs/<id>.json       задание: имя, полка, статус, этап и прогресс, итог проверок, ошибка
     inbox/<id>.pdf       загруженный PDF
     books/<id>.fb2       результат, рядом <id>.report.md и <id>.pages.json (места в PDF)
     books/<id>.read/     HTML для чтения в браузере и картинки (делается при первом просмотре),
                          pdf/ — картинки страниц PDF для просмотра рядом (по запросу)
     work/                кэш этапов конвейера
-    labels/<задание>/    разметка человеком для калибровки судьи (`labels.py`): пары,
-                         картинки, labels.json — отметки
+    labels/<задание>/    больше не используется: разметка парами (удалена, см. вычитку)
     notes/<id>.json      вычитка (`notes.py`): замечания человека к книге, просмотренные
                          страницы PDF
     review/<имя>.json    задание вычитки: книги и страницы
@@ -27,7 +31,6 @@ import json
 import mimetypes
 import queue
 import re
-import tarfile
 import threading
 import time
 import traceback
@@ -69,6 +72,11 @@ class JobInfo:
     # доступны, пока не готовы новые; `before` — итог проверок прежней сборки
     rebuild: bool = False
     before: str = ""
+    # полка: "" — личные книги человека, "eval" — для вычитки и оценок (`SHELVES`)
+    shelf: str = ""
+
+
+SHELVES = ("", "eval")
 
 
 class Store:
@@ -348,15 +356,18 @@ td, th {{ text-align: left; padding: .35em .5em; border-bottom: 1px solid #ddd; 
 progress {{ width: 12em; }}
 #drop {{ border: 2px dashed #aaa; border-radius: 8px; padding: 1.5em; text-align: center; margin: 1em 0; }}
 #drop.over {{ border-color: #36c; background: #f3f7ff; }}
+details {{ margin-top: 2em; }}
+summary {{ cursor: pointer; color: #555; }}
 button.link {{ background: none; border: none; padding: 0; color: #36c; font: inherit; cursor: pointer; text-decoration: underline; }}
 </style></head><body>
 <h1>PDF → FB2</h1>
 <div id="drop">Перетащите PDF сюда или <input type="file" id="file" accept=".pdf,application/pdf" multiple>
 <div id="msg" class="muted"></div></div>
-<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{review}{labels}{rebuild_all}</p>
+<p class="muted">Каталог для читалки (OPDS): <a href="opds">opds</a>{rebuild_all}</p>
 <table><tr><th>Книга</th><th>Статус</th><th></th></tr>
 {rows}
 </table>
+{eval}
 <script>
 const msg = document.getElementById('msg');
 async function send(files) {{
@@ -373,6 +384,12 @@ async function rebuild(btn, id) {{
   if (all && !confirm('Пересобрать все готовые книги текущей версией?')) return;
   btn.disabled = true;
   const r = await fetch(all ? 'api/rebuild' : 'api/rebuild/' + id, {{method: 'POST'}});
+  if (!r.ok) {{ alert('Не вышло: ' + await r.text()); btn.disabled = false; return; }}
+  location.reload();
+}}
+async function shelf(btn, id, to) {{
+  btn.disabled = true;
+  const r = await fetch('api/shelf/' + id, {{method: 'POST', body: to}});
   if (!r.ok) {{ alert('Не вышло: ' + await r.text()); btn.disabled = false; return; }}
   location.reload();
 }}
@@ -417,7 +434,30 @@ def _row(j: JobInfo, has_book: bool = False) -> str:
             ' title="собрать заново текущей версией">пересобрать</button>'
         )
         links = f"{links} · {btn}" if links else btn
+    to, label = ("", "в мои") if j.shelf == "eval" else ("eval", "в оценки")
+    move = (
+        f"<button class=link onclick=\"shelf(this, '{j.id}', '{to}')\""
+        f' title="перенести на другую полку">{label}</button>'
+    )
+    links = f"{links} · {move}" if links else move
     return f"<tr><td>{name}<br><span class=muted>{sub}</span></td><td>{status}</td><td>{links}</td></tr>"
+
+
+def _eval_section(rows: list[str], tasks: list[str]) -> str:
+    """Свёрнутый список книг для вычитки и оценок и ссылки на задания вычитки."""
+    if not rows and not tasks:
+        return ""
+    links = " · ".join(f'<a href="review/{html.escape(t)}/">{html.escape(t)}</a>' for t in tasks)
+    review = f' Вычитка: <a href="review/">все задания</a> · {links}' if tasks else ""
+    table = (
+        f"<table><tr><th>Книга</th><th>Статус</th><th></th></tr>\n{chr(10).join(rows)}\n</table>"
+        if rows
+        else ""
+    )
+    return (
+        f"<details><summary>Для вычитки и оценок ({len(rows)})</summary>\n"
+        f"<p class=muted>Не попадают в OPDS и в «пересобрать все».{review}</p>\n{table}\n</details>"
+    )
 
 
 def _opds(jobs: list[JobInfo]) -> str:
@@ -489,20 +529,18 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 return self._send(200, "ok", "text/plain")
             if path in ("/", ""):
                 jobs = store.all()
+                mine = [j for j in jobs if j.shelf != "eval"]
+                evals = [j for j in jobs if j.shelf == "eval"]
                 busy = any(j.status in ("queued", "running") for j in jobs)
+                tasks = sorted(p.stem for p in (store.root / "review").glob("*.json"))
                 page = PAGE.format(
-                    rows="\n".join(_row(j, store.has_book(j)) for j in jobs)
+                    rows="\n".join(_row(j, store.has_book(j)) for j in mine)
                     or "<tr><td colspan=3 class=muted>пока пусто</td></tr>",
+                    eval=_eval_section([_row(j, store.has_book(j)) for j in evals], tasks),
                     refresh="setTimeout(() => location.reload(), 5000);" if busy else "",
-                    review=' · <a href="review/">вычитка</a>'
-                    if any((store.root / "review").glob("*.json"))
-                    else "",
-                    labels=' · <a href="label/">разметка</a>'
-                    if any((store.root / "labels").glob("*/set.json"))
-                    else "",
                     rebuild_all=' · <button class=link onclick="rebuild(this)">'
                     "пересобрать все</button>"
-                    if any(j.status in ("done", "failed") for j in jobs)
+                    if any(j.status in ("done", "failed") for j in mine)
                     else "",
                 )
                 return self._send(200, page, "text/html; charset=utf-8")
@@ -512,7 +550,7 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             if path == "/opds":
                 return self._send(
                     200,
-                    _opds([j for j in store.all() if store.has_book(j)]),
+                    _opds([j for j in store.all() if j.shelf != "eval" and store.has_book(j)]),
                     "application/atom+xml;profile=opds-catalog;charset=utf-8",
                 )
             m = re.fullmatch(r"/books/([0-9a-f]{16})\.(fb2|report)", path)
@@ -527,8 +565,6 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                     return self._send(200, data, "application/fb2+xml", {"Content-Disposition": cd})
                 rep = store.path("books", job.id, ".report.md").read_text("utf-8")
                 return self._send(200, rep, "text/plain; charset=utf-8")
-            if path == "/label" or path.startswith("/label/"):
-                return self._label_get(path)
             if path == "/review" or path.startswith("/review/"):
                 return self._review_get(path)
             m = re.fullmatch(r"/books/([0-9a-f]{16})/notes\.json", path)
@@ -584,50 +620,6 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             ctype = mimetypes.guess_type(img.name)[0] or "application/octet-stream"
             cache = {"Cache-Control": "max-age=86400"}
             return self._send(200, img.read_bytes(), ctype, cache)
-
-        def _label_get(self, path: str) -> None:
-            """Разметка человеком (`labels.py`): `label/` — задания, `label/<имя>/` — список
-            показов, `label/<имя>/<n>` — пара, картинки и `labels.json`."""
-            from pdf2fb2 import labels
-
-            root = store.root / "labels"
-            if path in ("/label", "/label/"):
-                if path == "/label":
-                    return self._send(302, "", "text/plain", {"Location": "label/"})
-                return self._send(200, labels.index_html(root), "text/html; charset=utf-8")
-            m = re.fullmatch(
-                r"/label/([\w\-]{1,64})(/|/\d{1,4}|/labels\.json|/(?:pages|img)/[\w.\-]{1,120})?",
-                path,
-            )
-            meta = labels.load_set(root / m[1]) if m else None
-            if meta is None:
-                return self._send(404, "нет такого задания", "text/plain; charset=utf-8")
-            folder, what = root / m[1], m[2] or ""
-            if what == "":
-                return self._send(302, "", "text/plain", {"Location": f"{m[1]}/"})
-            if what == "/":
-                page = labels.overview_html(folder, meta)
-                return self._send(200, page, "text/html; charset=utf-8")
-            if what == "/labels.json":
-                body = json.dumps(
-                    {"items": labels.load_labels(folder), "set": meta["name"]},
-                    ensure_ascii=False,
-                    indent=1,
-                )
-                return self._send(200, body, "application/json; charset=utf-8")
-            if what[1:].isdigit():
-                n = int(what[1:])
-                if not 1 <= n <= len(meta["items"]):
-                    return self._send(404, "нет такой пары", "text/plain; charset=utf-8")
-                page = labels.page_html(folder, meta, n)
-                return self._send(
-                    200, page, "text/html; charset=utf-8", {"Cache-Control": "no-store"}
-                )
-            f = folder / what[1:]
-            if not f.is_file() or f.name.startswith("."):
-                return self._send(404, "нет картинки", "text/plain; charset=utf-8")
-            ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-            return self._send(200, f.read_bytes(), ctype, {"Cache-Control": "max-age=86400"})
 
         def _review_get(self, path: str) -> None:
             """Вычитка (`notes.py`): `review/` — задания, `review/<имя>/` — книги и страницы
@@ -688,31 +680,6 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 return self._send(400, f"не сохранено: {e}", "text/plain; charset=utf-8")
             return self._send(200, json.dumps(out, ensure_ascii=False), "application/json")
 
-        def _label_post(self, path: str) -> None:
-            from pdf2fb2 import labels
-
-            root = store.root / "labels"
-            size = int(self.headers.get("Content-Length") or 0)
-            if size <= 0 or size > MAX_UPLOAD:
-                return self._send(413, "пусто или больше 512 МБ", "text/plain; charset=utf-8")
-            data = self.rfile.read(size)
-            m = re.fullmatch(r"/api/labels/([\w\-]{1,64})", path)
-            if m:
-                try:
-                    labels.unpack(data, root, m[1])
-                except (ValueError, OSError, KeyError, tarfile.TarError) as e:
-                    return self._send(400, f"не принято: {e}", "text/plain; charset=utf-8")
-                return self._send(201, json.dumps({"url": f"label/{m[1]}/"}), "application/json")
-            m = re.fullmatch(r"/label/([\w\-]{1,64})/(\d{1,4})", path)
-            meta = labels.load_set(root / m[1]) if m else None
-            if meta is None:
-                return self._send(404, "нет такого задания", "text/plain; charset=utf-8")
-            try:
-                lab = labels.save_label(root / m[1], meta, int(m[2]), json.loads(data))
-            except (ValueError, AttributeError) as e:
-                return self._send(400, f"не сохранено: {e}", "text/plain; charset=utf-8")
-            return self._send(200, json.dumps(lab, ensure_ascii=False), "application/json")
-
         def _pdf_page(self, job_id: str, out: Path, what: str) -> None:
             """Картинка страницы PDF: `pdf/<страница с единицы>/<ширина>`."""
             from pdf2fb2 import pdfview
@@ -731,8 +698,9 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             return self._send(200, img.read_bytes(), ctype, cache)
 
         def _rebuild(self, path: str) -> None:
-            """Пересборка новой версией: `api/rebuild/<id>` — одна книга, `api/rebuild` — все
-            готовые и упавшие. Ответ — список поставленных в очередь."""
+            """Пересборка новой версией: `api/rebuild/<id>` — одна книга (с любой полки),
+            `api/rebuild` — все готовые и упавшие личные (оценочные — только по одной: к их
+            сборке привязаны замечания и слой судьи). Ответ — список поставленных в очередь."""
             m = re.fullmatch(r"/api/rebuild(?:/([0-9a-f]{16}))?", path)
             if m is None:
                 return self._send(404, "не найдено", "text/plain; charset=utf-8")
@@ -741,7 +709,9 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                     return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
                 ids = [m[1]]
             else:  # старые — первыми, как при загрузке
-                ids = [j.id for j in sorted(store.all(), key=lambda j: j.added)]
+                ids = [
+                    j.id for j in sorted(store.all(), key=lambda j: j.added) if j.shelf != "eval"
+                ]
             queued = []
             for job_id in ids:
                 job = store.rebuild(job_id)
@@ -754,10 +724,22 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                 )
             return self._send(202, json.dumps({"queued": queued}), "application/json")
 
+        def _shelf(self, path: str) -> None:
+            """`api/shelf/<id>`, тело — полка (`eval` или пусто): перенести книгу."""
+            m = re.fullmatch(r"/api/shelf/([0-9a-f]{16})", path)
+            if m is None or store.get(m[1]) is None:
+                return self._send(404, "нет такой книги", "text/plain; charset=utf-8")
+            size = int(self.headers.get("Content-Length") or 0)
+            to = self.rfile.read(size).decode("utf-8", "replace").strip() if 0 < size < 64 else ""
+            if size >= 64 or to not in SHELVES:
+                return self._send(400, f"нет такой полки: {to!r}", "text/plain; charset=utf-8")
+            job = store.update(m[1], shelf=to)
+            return self._send(200, json.dumps(asdict(job), ensure_ascii=False), "application/json")
+
         def do_POST(self) -> None:  # noqa: N802
             path = urllib.parse.urlsplit(self.path).path
-            if path.startswith(("/api/labels/", "/label/")):
-                return self._label_post(path)
+            if path.startswith("/api/shelf/"):
+                return self._shelf(path)
             if path.startswith(("/api/review/", "/api/judge/")) or re.fullmatch(
                 r"/books/[0-9a-f]{16}/notes", path
             ):
@@ -770,6 +752,9 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
             if size <= 0 or size > MAX_UPLOAD:
                 return self._send(413, "файл пустой или больше 512 МБ", "text/plain; charset=utf-8")
             name = urllib.parse.unquote(self.headers.get("X-Filename") or "book.pdf")
+            shelf = (self.headers.get("X-Shelf") or "").strip()
+            if shelf not in SHELVES:
+                return self._send(400, f"нет такой полки: {shelf!r}", "text/plain; charset=utf-8")
             data = self.rfile.read(size)
             if not data.startswith(b"%PDF"):
                 return self._send(415, "это не PDF", "text/plain; charset=utf-8")
@@ -780,7 +765,8 @@ def make_handler(store: Store, worker: Worker, profiler: Profiler | None = None)
                     200, json.dumps(asdict(existing), ensure_ascii=False), "application/json"
                 )
             store.path("inbox", job_id, ".pdf").write_bytes(data)
-            job = JobInfo(job_id, Path(name).name, added=_now())
+            # полка — только новому заданию: уже загруженную книгу переносит `api/shelf/<id>`
+            job = JobInfo(job_id, Path(name).name, added=_now(), shelf=shelf)
             store.save(job)
             if profiler is not None:
                 profiler.submit(job_id)

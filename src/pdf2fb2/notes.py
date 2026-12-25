@@ -1,7 +1,8 @@
 """Вычитка человеком: свободные замечания в просмотре книги, раскладка по классам моделью,
 замер судьи и отчёта по замечаниям (`docs/evals.md`, разд. 15).
 
-Разметка парами с кнопками классов (`labels.py`, задание judge-2) оказалась неудобной:
+Разметка парами с кнопками классов (бывший `labels.py`, задание judge-2; удалена) оказалась
+неудобной:
 человек вычитывает, потом ищет беду в списке классов со сложными описаниями. Поэтому — два
 этапа, как open coding → axial coding в качественных исследованиях:
 
@@ -52,6 +53,66 @@ BOOKS = 7
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+# --- что говорит отчёт о странице и правда эталона (перенесено из бывшего `labels.py`) ---------
+
+# проверка отчёта → классы, о которых её ⚠️ на странице говорит (страницы — из подробностей)
+REPORT_CLASSES = {
+    "происхождение": {"T1", "T2"},
+    "покрытие слов": {"T1"},
+    "лишний текст": {"T2", "T5"},
+    "форма абзацев": {"P1", "P2", "P4", "P6"},
+    "структура": {"S1", "S2", "S5", "S6", "S7", "S8"},
+    "сноски": {"N1", "N3"},
+    "колонтитулы": {"T5"},
+    "сверка с картинкой": {"T1", "T2", "T3"},
+    "колонтитулы без разметки": {"T5"},
+    "символы": {"T3", "T6"},
+    "обрывки": {"P1", "P2"},
+    "виды блоков": {"B1", "B2", "B3"},
+    "переделка (детектор)": {"F2", "F3"},
+}
+# группа правды эталона (judgeeval.page_truth) → класс, которым её назвал бы человек
+REF_CLASS = {"broken": "P1", "glued": "P3", "missing": "T1", "extra": "T2"}
+
+
+def family(cls: str) -> set[str]:
+    from pdf2fb2.judgeeval import FAMILY
+
+    return FAMILY.get(cls, {cls})
+
+
+_CHECK = re.compile(r"^- (✅|⚠️|❌) \*\*(.+?)\*\*")
+_PAGES = re.compile(
+    r"стр\.\s*(\d+(?:\s*[–-]\s*\d+)?(?:\s*\(\d+\))?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?(?:\s*\(\d+\))?)*)"
+)
+
+
+def report_pages(md: str) -> dict[int, set[str]]:
+    """Отчёт проверок (markdown) → страница → классы, о которых говорят ⚠️/❌ проверки,
+    упомянувшие эту страницу."""
+    out: dict[int, set[str]] = defaultdict(set)
+    cur: set[str] = set()
+    for ln in md.splitlines():
+        if ln.startswith("## "):
+            break
+        m = _CHECK.match(ln)
+        if m:
+            cur = REPORT_CLASSES.get(m[2], set()) if m[1] != "✅" else set()
+        elif not ln.startswith("  "):
+            cur = set()
+        if not cur:
+            continue
+        for pm in _PAGES.finditer(ln):
+            for part in pm[1].split(","):
+                part = re.sub(r"\(\d+\)", "", part).strip()
+                ab = re.split(r"\s*[–-]\s*", part, maxsplit=1)
+                lo = int(ab[0])
+                hi = int(ab[1]) if len(ab) > 1 and ab[1].isdigit() else lo
+                for p in range(lo, min(hi, lo + 20) + 1):
+                    out[p] |= cur
+    return dict(out)
 
 
 # --- хранение замечаний (сервис) ---------------------------------------------------------------
@@ -506,8 +567,6 @@ def signals(book: str, pdf: Path, run_rows: list[dict], work: Path = WORK) -> di
     """Страница → что о ней известно плохого: `judge` (судья что-то назвал в полном замере),
     `truth` (эталон справочного набора: разрывы, склейки, пропуски), `assert` (утверждение о
     странице), `report` (⚠️/❌-проверка отчёта упоминает страницу)."""
-    from pdf2fb2 import labels
-
     out: dict[int, set[str]] = defaultdict(set)
     for r in run_rows:
         s = r["sample"]
@@ -541,7 +600,7 @@ def signals(book: str, pdf: Path, run_rows: list[dict], work: Path = WORK) -> di
 
     rep = work / job_id(pdf) / "bench" / "book.report.md"
     if rep.exists():
-        for p in labels.report_pages(rep.read_text(encoding="utf-8")):
+        for p in report_pages(rep.read_text(encoding="utf-8")):
             out[p].add("report")
     return dict(out)
 
@@ -736,7 +795,6 @@ def service_book(data: Path, book_id: str) -> tuple[Path, Path, dict | None, Pat
 def _truth(book: str, fb2: Path) -> dict[int, list[str]]:
     """Классы правды эталона по страницам книги сервиса (только справочный набор)."""
     from pdf2fb2 import judgeeval as je
-    from pdf2fb2.labels import REF_CLASS
 
     gold = REFERENCE / "gold" / f"{book}.json"
     if not gold.exists():
@@ -802,7 +860,6 @@ def _build(
     out: Path, plan: list[dict], data: Path, judge: bool, meta: dict, log, window: int = WINDOW
 ) -> dict:
     from pdf2fb2 import judge as jg
-    from pdf2fb2 import labels
     from pdf2fb2.llm import Client
     from pdf2fb2.pipeline import job_id
 
@@ -819,7 +876,7 @@ def _build(
             texts = r.texts(pdf)
             pm = r.book_map(pdf, fb2)
             ix = BookIndex(pdf, fb2, smap, pm)
-            report = labels.report_pages(rep.read_text(encoding="utf-8")) if rep.exists() else {}
+            report = report_pages(rep.read_text(encoding="utf-8")) if rep.exists() else {}
             truth = _truth(b["book"], fb2)
             pages: dict[str, dict] = {}
             kept: list[int] = []
@@ -1304,8 +1361,6 @@ def score(folder: Path, answers: Path | None = None) -> dict:
     """Находки судьи и страницы отчёта против разложенных замечаний на просмотренных
     страницах задания. Совпадение — та же страница, тот же или соседний блок карты мест (у
     отчёта — страница) и класс той же семьи (`judgeeval.FAMILY`; строго — тот же класс)."""
-    from pdf2fb2.labels import family
-
     key = json.loads((folder / "key.json").read_text(encoding="utf-8"))
     export = json.loads((folder / "notes.json").read_text(encoding="utf-8"))
     items = json.loads((folder / "classified.json").read_text(encoding="utf-8"))

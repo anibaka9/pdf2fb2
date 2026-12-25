@@ -126,32 +126,6 @@ def build_parser() -> argparse.ArgumentParser:
     ho.add_argument(
         "--resummarize", type=Path, help="пересчитать сводку из сырого итога (.raw.json)"
     )
-    ls = sub.add_parser(
-        "label-set",
-        help="разметка человеком для калибровки судьи: собрать, отправить, посчитать",
-    )
-    ls.add_argument("action", choices=["make", "push", "pull", "score"])
-    ls.add_argument("folder", type=Path, help="папка задания (имя папки — имя задания)")
-    ls.add_argument(
-        "--run",
-        type=Path,
-        default=Path("~/books/judge/runs/full-gemini-3.8-flash-low.json"),
-        help="make: полный замер судьи, из которого берутся пары",
-    )
-    ls.add_argument("--work", type=Path, default=Path("~/books/bench-runs/work"))
-    ls.add_argument("--random", type=int, default=10, help="make: случайных страниц (судья)")
-    ls.add_argument("--repeats", type=int, default=7, help="make: пар повторно в конце")
-    ls.add_argument("--seed", type=int, default=20261224)
-    ls.add_argument(
-        "--server",
-        default=os.environ.get("PDF2FB2_URL", "http://localhost:8080/pdf2fb2/"),
-        help="push/pull: адрес сервиса (или $PDF2FB2_URL)",
-    )
-    ls.add_argument("--labels", type=Path, help="score: отметки (по умолчанию labels.json задания)")
-    ls.add_argument("--json", type=Path, help="score: записать итог в JSON")
-    ls.add_argument(
-        "--update-catalog", action="store_true", help="score: записать итог в поле judge каталога"
-    )
     rn = sub.add_parser(
         "review-notes",
         help="вычитка человеком: задание, замечания, раскладка по классам, замер (evals.md)",
@@ -191,6 +165,12 @@ def build_parser() -> argparse.ArgumentParser:
         "-o", "--output", type=Path, help="куда сохранить FB2 (иначе — только ссылка)"
     )
     submit.add_argument("--timeout", type=int, default=3600, help="ждать не дольше, с")
+    submit.add_argument(
+        "--shelf",
+        choices=["", "eval"],
+        default="",
+        help="полка сервиса: eval — книга для вычитки и оценок (не в OPDS и «пересобрать все»)",
+    )
     serve = sub.add_parser("serve", help="веб-сервис: загрузка, очередь, OPDS")
     serve.add_argument("--data", type=Path, default=Path("data"), help="папка данных сервиса")
     serve.add_argument("--host", default="0.0.0.0")
@@ -413,14 +393,12 @@ def main(argv: list[str] | None = None) -> int:
             print("\n" + ho.compare(old, summary))
         print(f"\nсводка: {sp}")
         return 0
-    if args.command == "label-set":
-        return _label_set(args)
     if args.command == "review-notes":
         return _review_notes(args)
     if args.command == "submit":
         from pdf2fb2.client import submit as send
 
-        return send(args.pdf, args.server, args.output, args.timeout)
+        return send(args.pdf, args.server, args.output, args.timeout, shelf=args.shelf)
     if args.command == "serve":
         from pdf2fb2.service import serve as run
 
@@ -467,46 +445,6 @@ def _review_notes(args) -> int:
         print(nt.render(res))
         if args.json:
             args.json.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
-    return 0
-
-
-def _label_set(args) -> int:
-    from datetime import date
-
-    from pdf2fb2 import labels as lb
-
-    folder = args.folder.expanduser()
-    if args.action == "make":
-        lb.make(
-            folder,
-            args.run.expanduser(),
-            args.work.expanduser(),
-            seed=args.seed,
-            random_pages=args.random,
-            repeats=args.repeats,
-        )
-        return 0
-    if args.action == "push":
-        print("разметка:", lb.push(folder, args.server))
-        return 0
-    if args.action == "pull":
-        print("отметки:", lb.pull(folder, args.server))
-        return 0
-    meta = lb.load_set(folder)
-    key_path = folder / "key.json"
-    if meta is None or not key_path.exists():
-        print(f"{folder}: нет set.json или key.json", file=sys.stderr)
-        return 2
-    lab_path = (args.labels or folder / "labels.json").expanduser()
-    labels = json.loads(lab_path.read_text(encoding="utf-8")).get("items", {})
-    key = json.loads(key_path.read_text(encoding="utf-8"))
-    result = lb.score(meta, labels, key)
-    print(lb.render(result))
-    if args.json:
-        args.json.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    if args.update_catalog:
-        n = lb.update_catalog(result, date.today().isoformat())
-        print(f"каталог: поле judge обновлено у {n} классов")
     return 0
 
 

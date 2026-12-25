@@ -62,7 +62,10 @@ def _show(job: dict, shown: dict) -> None:
         print(line, flush=True)
 
 
-def submit(pdf: Path, server: str, output: Path | None, timeout: int) -> int:
+def submit(pdf: Path, server: str, output: Path | None, timeout: int, shelf: str = "") -> int:
+    """`shelf="eval"` — книга для вычитки и оценок: в сервисе на отдельной полке, не в OPDS
+    и не в «пересобрать все». Полка ставится только новому заданию (уже загруженную книгу
+    переносит `api/shelf/<id>`)."""
     base = server.rstrip("/") + "/"
     if not pdf.is_file():
         print(f"нет файла: {pdf}", file=sys.stderr)
@@ -70,7 +73,11 @@ def submit(pdf: Path, server: str, output: Path | None, timeout: int) -> int:
     req = urllib.request.Request(
         base + "api/upload",
         data=pdf.read_bytes(),
-        headers={"X-Filename": urllib.parse.quote(pdf.name), "Content-Type": "application/pdf"},
+        headers={
+            "X-Filename": urllib.parse.quote(pdf.name),
+            "Content-Type": "application/pdf",
+            **({"X-Shelf": shelf} if shelf else {}),
+        },
         method="POST",
     )
     try:

@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
@@ -189,5 +190,73 @@ def test_rebuild(tmp_path, notes_pdf, monkeypatch):
                 raise AssertionError(f"ожидали 404: {bad}")
             except urllib.error.HTTPError as e:
                 assert e.code == 404
+    finally:
+        httpd.shutdown()
+
+
+def test_shelves(tmp_path, notes_pdf):
+    """Полки: личные (по умолчанию) и для вычитки и оценок — загрузка с X-Shelf, перенос,
+    OPDS и «пересобрать все» только по личным, главная со свёрнутым списком оценочных."""
+    from pdf2fb2.service import JobInfo
+
+    assert JobInfo("0123456789abcdef", "a.pdf").shelf == ""
+    store = Store(tmp_path)
+    mine, ev = "0123456789abcdef", "fedcba9876543210"
+    for jid in (mine, ev):
+        store.path("inbox", jid, ".pdf").write_bytes(b"%PDF-1.4")
+        store.path("books", jid, ".fb2").write_text("<x/>")
+        store.path("books", jid, ".report.md").write_text("# Отчёт")
+    # старое задание без поля shelf — личное
+    old = {"id": mine, "name": "моя.pdf", "status": "done", "added": "1", "title": "Моя"}
+    store.path("jobs", mine, ".json").write_text(json.dumps(old, ensure_ascii=False))
+    store.save(JobInfo(ev, "e.pdf", status="done", added="2", title="Оценочная", shelf="eval"))
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "review-1.json").write_text("{}")
+    worker = Worker(store, llm=False)  # не запущен: очередь только копится
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, worker))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def post(path, body=b"", headers=None):
+        req = urllib.request.Request(base + path, data=body, headers=headers or {}, method="POST")
+        try:
+            r = urllib.request.urlopen(req)
+            return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def opds_ids():
+        feed = etree.fromstring(urllib.request.urlopen(base + "/opds").read())
+        return [e.text for e in feed.iter("{http://www.w3.org/2005/Atom}id")][1:]
+
+    try:
+        assert store.get(mine).shelf == ""
+        page = urllib.request.urlopen(base + "/").read().decode()
+        top, low = page.split("<details>")
+        assert "Моя" in top and "Оценочная" not in top and "пересобрать все" in top
+        assert "Для вычитки и оценок (1)" in low and "Оценочная" in low
+        assert 'href="review/review-1/"' in low and "в мои" in low
+        assert f"shelf(this, '{mine}', 'eval')" in top  # «в оценки»
+        assert opds_ids() == [f"urn:pdf2fb2:{mine}"]
+        # «пересобрать все» — только личные; оценочная — по одной
+        code, body = post("/api/rebuild")
+        assert code == 202 and json.loads(body)["queued"] == [mine]
+        assert store.get(ev).status == "done"
+        code, body = post(f"/api/rebuild/{ev}")
+        assert code == 202 and json.loads(body)["queued"] == [ev]
+        # перенос туда и обратно; чужая полка и нет книги — отказ
+        assert post(f"/api/shelf/{mine}", b"eval")[0] == 200 and store.get(mine).shelf == "eval"
+        assert opds_ids() == []
+        assert post(f"/api/shelf/{mine}")[0] == 200 and store.get(mine).shelf == ""
+        assert post(f"/api/shelf/{mine}", b"junk")[0] == 400
+        assert post("/api/shelf/0000000000000000", b"eval")[0] == 404
+        # загрузка с X-Shelf: eval — на полку оценок; неизвестная полка — отказ
+        pdf = notes_pdf.read_bytes()
+        code, body = post("/api/upload", pdf, {"X-Filename": "n.pdf", "X-Shelf": "eval"})
+        assert code == 202 and json.loads(body)["shelf"] == "eval"
+        assert store.get(json.loads(body)["id"]).shelf == "eval"
+        assert post("/api/upload", pdf + b" ", {"X-Shelf": "nope"})[0] == 400
+        code, body = post("/api/upload", pdf + b"\n%x")
+        assert code == 202 and json.loads(body)["shelf"] == ""
     finally:
         httpd.shutdown()

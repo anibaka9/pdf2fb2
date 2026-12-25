@@ -17,6 +17,33 @@ from pdf2fb2.service import JobInfo, Store, Worker, make_handler
 
 BOOK = "0123456789abcdef"
 
+REPORT = """# Отчёт проверок: ⚠️
+
+- ✅ **происхождение** — всё на месте
+- ⚠️ **форма абзацев** — оборваны 16%
+  - стр. 3: …position-
+  - стр. 7: …fully
+- ⚠️ **обрывки** — много
+  - больше всего на стр. 12 (5), 14 (3), 20–21 (2)
+- ✅ **символы** — U+FFFD 1
+  - U+FFFD: стр. 4 (1 стр.)
+- ⚠️ **символы** — частного использования
+  - частного использования: стр. 5, 6 (2 стр.)
+
+## Скелет книги
+
+- 1 / Глава (стр. 99)
+"""
+
+
+def test_report_pages():
+    p = nt.report_pages(REPORT)
+    assert p[3] == {"P1", "P2", "P4", "P6"} and 7 in p
+    assert p[12] == {"P1", "P2"} and p[14] == {"P1", "P2"} and {20, 21} <= set(p)
+    assert p[5] == {"T3", "T6"} and p[6] == {"T3", "T6"}
+    assert 4 not in p  # ✅ — не утверждение о странице
+    assert 99 not in p  # скелет — не проверки
+
 
 def test_apply_save_edit_delete_viewed(tmp_path):
     n = nt.apply(
@@ -106,7 +133,9 @@ def test_service_routes(tmp_path):
         st = json.loads(urllib.request.urlopen(f"{base}/books/{BOOK}/notes.json").read())
         assert st["notes"][0]["id"] == n["id"] and st["viewed"].keys() == {"5"}
         assert st["task_pages"] == [5, 6]
-        assert "вычитка" in urllib.request.urlopen(base + "/").read().decode()
+        # задание вычитки на личной книге (полка eval не нужна); ссылка — в свёрнутом списке
+        home = urllib.request.urlopen(base + "/").read().decode()
+        assert 'href="review/t1/"' in home.split("<details>")[1]
         page = urllib.request.urlopen(base + "/review/t1/").read().decode()
         assert "просмотрено 1 из 2" in page
         ex = json.loads(urllib.request.urlopen(base + "/review/t1/notes.json").read())

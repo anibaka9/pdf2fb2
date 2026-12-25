@@ -454,7 +454,7 @@ class Renderer:
         return png, place, partial
 
     def place_html(self, pdf: Path, fb2: Path, page: int) -> tuple[str, Place, Path]:
-        """То же место, что видит судья, HTML-кусок (для разметки человеком, `labels.py`):
+        """То же место, что видит судья, HTML-кусок (для показа человеку рядом с PDF):
         HTML, место (блоки, проверка), папка книги (картинки — `img/` в ней). Пустой HTML —
         места нет. Пометки частей с соседних страниц — стилями в самом HTML."""
         pg, place, folder = self._place(pdf, fb2, page)

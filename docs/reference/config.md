@@ -1,10 +1,10 @@
 # Конфиг
 
-*Собрано 2026-12-25 (этап 24k) из `src/pdf2fb2/llm/config.toml`, `src/pdf2fb2/llm/client.py`, `docker/config.toml` и `Dockerfile`; правится вместе с ними. Таблицу этапов с пакетным конфигом сверяет `tests/test_docs.py`.*
+*Собрано 2026-12-25 (этап 24k) из `packages/pdf2fb2/src/pdf2fb2/llm/config.toml`, `packages/pdf2fb2/src/pdf2fb2/llm/client.py`, `docker/config.toml` и `Dockerfile`; правится вместе с ними. Таблицу этапов с пакетным конфигом сверяет `tests/test_docs.py`.*
 
 ## Где лежит
 
-- **Пакетный** — `src/pdf2fb2/llm/config.toml`: значения по умолчанию.
+- **Пакетный** — `packages/pdf2fb2/src/pdf2fb2/llm/config.toml`: значения по умолчанию.
 - **Свой** — `~/.config/pdf2fb2/config.toml` или путь из `$PDF2FB2_CONFIG`: читается поверх пакетного, таблица в таблицу (`llm.load_config`), так что достаточно указать то, что меняется.
 - **В сервисе** — `docker/config.toml`: образ кладёт его в `/app/config.toml` и ставит `PDF2FB2_CONFIG` на него. Меняет пути под контейнер (ключ `/secrets/opencode.key`, журнал `/data/spend.jsonl`, кэш `/data/cache/llm`) и потолок трат сервиса `budget_usd = 5.0`.
 
@@ -48,7 +48,7 @@
 | `judge` | `gemini-3.8-flash` | визуальный судья лаборатории (не конвейер) — пара картинок «страница PDF — место книги», ответ — классы каталога |
 | `notes` | `gemini-3.8-flash` | вычитка человеком: замечание своими словами + пара картинок места → класс каталога |
 
-Остальные параметры этапов, цены моделей и почему выбраны эти — в комментариях `src/pdf2fb2/llm/config.toml` и в решениях [`docs/decisions/`](../decisions/README.md).
+Остальные параметры этапов, цены моделей и почему выбраны эти — в комментариях `packages/pdf2fb2/src/pdf2fb2/llm/config.toml` и в решениях [`docs/decisions/`](../decisions/README.md).
 
 ## Переменные окружения
 

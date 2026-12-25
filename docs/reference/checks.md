@@ -1,6 +1,6 @@
 # Проверки отчёта
 
-*Собрано 2026-12-25 (этап 24k) из `src/pdf2fb2/checks/report.py` (`LEGEND`, `VERDICT`, `ADVISORY`, `EXPLAIN`, `REVIEW_NOTE`, `OUTLINE_NOTE`, `NOT_CHECKED`, пороги) и `checks/witness.py`; тексты — дословно те, что печатаются в отчёте. Совпадение с кодом сверяет `tests/test_docs.py`. Чему верить по отчёту — [`docs/explanation/report-trust.md`](../explanation/report-trust.md); какие классы дефектов ловит каждая проверка — [`defects.md`](defects.md).*
+*Собрано 2026-12-25 (этап 24k) из `packages/pdf2fb2/src/pdf2fb2/checks/report.py` (`LEGEND`, `VERDICT`, `ADVISORY`, `EXPLAIN`, `REVIEW_NOTE`, `OUTLINE_NOTE`, `NOT_CHECKED`, пороги) и `checks/witness.py`; тексты — дословно те, что печатаются в отчёте. Совпадение с кодом сверяет `tests/test_docs.py`. Чему верить по отчёту — [`docs/explanation/report-trust.md`](../explanation/report-trust.md); какие классы дефектов ловит каждая проверка — [`defects.md`](defects.md).*
 
 ## Итог
 

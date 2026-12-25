@@ -116,7 +116,7 @@ def _browser_ok() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _browser_ok(), reason="нет playwright/chromium (extra lab)")
+@pytest.mark.skipif(not _browser_ok(), reason="нет playwright/chromium (пакет pdf2fb2-lab)")
 @pytest.mark.browser
 def test_renderer_cuts_place(tmp_path):
     from test_placemap import paged_files

@@ -67,11 +67,14 @@ caught = [{ by = "witness", check = "символы", note = "служебные
 measured = { recall = 0.583, own = 0.583, masked = 9, runs = 36, by = "T3-ocr 4/18; T3-book (контроль) 14/18; T3-pua 17/18", date = "2026-12-24", rev = "07d9150+" }
 judge = { status = "insufficient", note = "показ по карте мест (docs/reports/2026-12-24-placemap-check.md): мутации 4/4; точность по эталону 0.27 (n=11) — эталон символов не видит; до исправления показа: мутации 4/4 (символы частного использования); точность по эталону 0.11 (n=9) — эталон не видит символов, по чтению заметок ~6/8 верны", model = "gemini-3.8-flash", date = "2026-12-24" }
 seen = [
-  { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", note = "992 символа U+F6xx вместо цифр" },
-  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", note = "203 куска скобок" },
+  { book = "ru-moebius20", pages = "*", record = "2026-12-24 проверка на holdout5", fixed = true, note = "992 символа U+F6xx вместо цифр; 23f (ADR 0069): старинные цифры Charter — по коду цифры, капитель — по имени глифа" },
+  { book = "en-grinstead-snell-probability", pages = "*", record = "2026-12-24 проверка на holdout5", fixed = true, note = "203 куска скобок; 23f: куски — символами U+239B…, знаки CMEX — по имени глифа; осталось 49 U+FFFD (код 13 нестандартных Helvetica/Courier)" },
   { book = "ia-polozhenie-o-mestnyh-dorogah-1903-scan", pages = "*", record = "2026-12-24 проверка на holdout5", note = "слой IA" },
-  { book = "syn-ru-oldstyle-1", pages = "*", record = "2026-12-24 синтетика", note = "шрифт со старинными цифрами U+F630…: «символы» ⚠️ видит; цифры в книге — квадратики, в том числе в таблицах и номерах §" },
-  { book = "syn-en-oldstyle", pages = "*", record = "2026-12-24 синтетика", note = "то же, U+F730…" },
+  { book = "syn-ru-oldstyle-1", pages = "*", record = "2026-12-24 синтетика", fixed = true, note = "шрифт со старинными цифрами U+F630…: «символы» ⚠️ видит; цифры в книге — квадратики, в том числе в таблицах и номерах §; 23f: по cmap и именам глифов TrueType" },
+  { book = "syn-en-oldstyle", pages = "*", record = "2026-12-24 синтетика", fixed = true, note = "то же, U+F730…" },
+  { book = "ru-mccme-davidovich", pages = "*", record = "2026-12-25 23f", fixed = true, note = "9639 U+FFFD и 3772 частного использования: капитель «afii10017small», старинные цифры «uniF639»…, знаки MathDesign" },
+  { book = "Brayant_Kompyuternye-sistemy-arhitektura-i-programmirovanie.684264", pages = "*", record = "2026-12-25 23f", fixed = true, note = "маркеры списков Wingdings в U+F0xx" },
+  { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-25 23f", note = "55 U+FFFD: «suppress» LITRMOT1, семафоры SEMAF10 — не починено" },
 ]
 
 [[defect]]
@@ -135,6 +138,7 @@ description = "Потерялся пробел между словом и мат
 weight = "minor"
 caught = []
 seen = [
+  { book = "gut-69914-electricity", pages = "*", record = "2026-12-25 23f", fixed = true, note = "слово перед меткой сноски и слово после слиплись («Faradayproved»): пробел только промежутком" },
   { book = "ru-mccme-mathematica", pages = "232", record = "2026-12-25 вычитка review-1, ответ человека", note = "пробел после ∗ теряется, дальше так же" },
 ]
 
@@ -335,8 +339,8 @@ seen = [
   { book = "ru-uspensky-trudy-kn1", pages = "*", record = "2026-12-23 проверка на holdout4", fixed = true, note = "177 меток, 0 сносок" },
   { book = "gut-39746-berkeley-works-1", pages = "109", record = "2026-12-23 проверка на holdout4" },
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "метки после точки" },
-  { book = "syn-ru-oldstyle-1", pages = "*", record = "2026-12-24 синтетика", note = "метки сносок — старинные цифры в символах частного использования: ни одна из 11 сносок не распознана, тексты сносок — абзацами в главе; «сноски» ✅ 0/0" },
-  { book = "syn-en-oldstyle", pages = "*", record = "2026-12-24 синтетика", note = "то же, 8 из 8" },
+  { book = "syn-ru-oldstyle-1", pages = "*", record = "2026-12-24 синтетика", fixed = true, note = "метки сносок — старинные цифры в символах частного использования: ни одна из 11 сносок не распознана, тексты сносок — абзацами в главе; «сноски» ✅ 0/0; 23f: цифры — по именам глифов, сноски 11 из 11" },
+  { book = "syn-en-oldstyle", pages = "*", record = "2026-12-24 синтетика", fixed = true, note = "то же, 8 из 8; 23f — 8 из 8 связаны" },
   { book = "syn-ru-scan-do-1", pages = "*", record = "2026-12-24 синтетика", note = "скан с чужим слоем: сноски не распознаны (9 из 9), «сноски» ✅ 0/0" },
 ]
 
@@ -350,7 +354,7 @@ measured = { recall = 0.25, own = 0.25, masked = 3, runs = 12, by = "N2 3/12", d
 seen = [
   { book = "en-lessig-free-culture", pages = "*", record = "2026-12-24 проверка на holdout5", note = "NOTES по главам" },
   { book = "gut-30155-einstein-relativity", pages = "*", record = "2026-12-24 проверка на holdout5", note = "«¹⁾», Notes по главам" },
-  { book = "syn-ru-oldstyle-2", pages = "*", record = "2026-12-24 синтетика", note = "метки концевых примечаний — старинные цифры: 7 из 7 не связаны, «сноски» ✅" },
+  { book = "syn-ru-oldstyle-2", pages = "*", record = "2026-12-24 синтетика", note = "метки концевых примечаний — старинные цифры: 7 из 7 не связаны, «сноски» ✅; 23f: цифры читаются, сноски F1 80%, «сноски» ❌ — сноска без ссылки и пустая" },
 ]
 
 [[defect]]

@@ -526,12 +526,14 @@ name = "pdf2fb2"
 version = "0.1.0"
 source = { editable = "packages/pdf2fb2" }
 dependencies = [
+    { name = "fonttools" },
     { name = "lxml" },
     { name = "pymupdf" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "fonttools", specifier = ">=4.60" },
     { name = "lxml", specifier = ">=6.2.1" },
     { name = "pymupdf", specifier = ">=2.3" },
 ]

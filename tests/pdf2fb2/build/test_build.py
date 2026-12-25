@@ -261,3 +261,42 @@ def test_one_line_margin_rubric_does_not_cut_paragraph(tmp_path):
     assert texts.count("Game.") == 5, texts
     k = texts.index("Game.")
     assert "nothing other from the earliest" in texts[k + 1], texts  # рубрика — перед абзацем
+
+
+def tail(pg, y, x, text):
+    """Вторая часть строки — до правого края набора, как в выключенной строке."""
+    from conftest import W
+
+    while pymupdf.get_text_length(text + " one.", "tiro", 10) <= W + 10 - (x - 40):
+        text += " one"
+    pg.insert_text((x, y), text + ".", fontsize=10, fontname="tiro")
+
+
+def test_wide_space_after_period_does_not_split_paragraph(tmp_path):
+    """P6: TeX без \\frenchspacing ставит после точки широкий пробел, и PyMuPDF режет строку
+    на две строки извлечения на одной высоте. Вторая часть начинается правее — сборка
+    принимала её за новый абзац с отступом. Абзац один; красная строка после строки из
+    двух частей по-прежнему начинает новый абзац."""
+    from conftest import line
+
+    doc = pymupdf.open()
+    pg = doc.new_page(width=420, height=600)
+    y = line(pg, 80, [("The weather had been bad for weeks already, and it went", 10, 0)], x=52)
+    head = "on and on, a fine and penetrating damp."
+    line(pg, y, [(head, 10, 0)], justify=False)
+    tail(pg, y, 40 + pymupdf.get_text_length(head, "tiro", 10) + 11, "The sky seemed near")
+    y += 14
+    y = line(pg, y, [("and the borders of both were mixed in this grey of the sky", 10, 0)])
+    head = "that wrapped everything."
+    line(pg, y, [(head, 10, 0)], justify=False)
+    tail(pg, y, 40 + pymupdf.get_text_length(head, "tiro", 10) + 11, "As through a veil")
+    y += 14
+    line(pg, y, [("A new paragraph begins with a red line.", 10, 0)], x=52, justify=False)
+    pdf = tmp_path / "p6.pdf"
+    doc.save(pdf)
+    ir = extract(pdf)
+    assert sum(ln.text.startswith(("The sky", "As through")) for ln in ir.lines) == 2  # части
+    texts = [t for s in build(ir, pdf).book.sections for t in paras(s)]
+    assert len(texts) == 2, "\n".join(texts)
+    assert "damp. The sky seemed near" in texts[0] and "everything. As through" in texts[0], texts
+    assert texts[1].startswith("A new paragraph"), texts

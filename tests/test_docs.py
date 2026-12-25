@@ -9,14 +9,16 @@ from pathlib import Path
 from pdf2fb2.checks import report as checks
 from pdf2fb2.cli import build_parser
 from pdf2fb2.llm.client import DEFAULT_CONFIG
+from pdf2fb2_lab.cli import build_parser as lab_parser
+from pdf2fb2_lab.defects import CATALOG
 
 ROOT = Path(__file__).resolve().parents[1]
 REF = ROOT / "docs" / "reference"
 
 
 def defect_rows() -> list[str]:
-    """Строки таблицы классов в docs/reference/defects.md из evals/defects.toml."""
-    cat = tomllib.loads((ROOT / "evals" / "defects.toml").read_text(encoding="utf-8"))
+    """Строки таблицы классов в docs/reference/defects.md из каталога лаборатории."""
+    cat = tomllib.loads(CATALOG.read_text(encoding="utf-8"))
     rows = []
     for d in cat["defect"]:
         caught = "; ".join(
@@ -57,10 +59,18 @@ def test_config_doc_lists_stages():
     assert _missing("config.md", stage_rows()) == []
 
 
+def _commands(parser) -> list[str]:
+    return list(next(a for a in parser._actions if a.dest == "command").choices)
+
+
 def test_cli_doc_lists_commands():
-    sub = next(a for a in build_parser()._actions if a.dest == "command")
+    """Каждая подкоманда обоих CLI — `pdf2fb2` и `pdf2fb2-lab` — описана в cli.md."""
     text = (REF / "cli.md").read_text(encoding="utf-8")
-    assert [c for c in sub.choices if f"\n## {c}\n" not in text] == []
+    core, lab = _commands(build_parser()), _commands(lab_parser())
+    assert [c for c in core + lab if f"\n## {c}\n" not in text] == []
+    assert [c for c in core if f"`pdf2fb2 {c}" not in text] == []
+    assert [c for c in lab if f"`pdf2fb2-lab {c}" not in text] == []
+    assert not set(core) & set(lab)
 
 
 def test_checks_doc_thresholds():

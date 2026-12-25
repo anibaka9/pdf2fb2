@@ -30,7 +30,7 @@
 | [`reference/config.md`](reference/config.md) | справка | конфиг: `[api]`, модели по этапам, переменные окружения |
 | [`reference/checks.md`](reference/checks.md) | справка | проверки отчёта: что сверяет каждая, итог, пороги, чего отчёт не проверяет |
 | [`reference/assertions.md`](reference/assertions.md) | справка | формат утверждений о страницах |
-| [`reference/defects.md`](reference/defects.md) | справка | каталог дефектов: поля и классы (`evals/defects.toml`) |
+| [`reference/defects.md`](reference/defects.md) | справка | каталог дефектов: поля и классы (`pdf2fb2_lab/defects.toml`) |
 | [`reference/datasets.md`](reference/datasets.md) | справка | наборы книг на диске и полки сервиса, что засвечено |
 | [`process/plan.md`](process/plan.md) | процесс | план работ |
 | [`process/workflow.md`](process/workflow.md) | процесс | как вести одну доработку качества |

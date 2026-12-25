@@ -22,6 +22,7 @@
 
 ## Окружение
 
+- Код — uv workspace: `packages/pdf2fb2` (конвейер, сервис, CLI `pdf2fb2`; он один в образе) и `packages/pdf2fb2-lab` (лаборатория оценки, CLI `pdf2fb2-lab`: bench, mutate, judge, holdout…). `uv sync` в корне ставит оба. Лаборатория импортирует `pdf2fb2`, обратно — никогда (контракт import-linter `no-lab`).
 - Python через `uv`. Проверки — `./check` (по изменениям относительно `origin/main`: только документы — без тестов, код — быстрые тесты) и `./check --full` (всё) перед PR; хуки на коммит — `uv run pre-commit install` (ruff check, ruff format --check, import-linter — слои кода и запрет лаборатории, контракты в `pyproject.toml`). Тесты по отдельности — `uv run pytest` (быстрые: без маркеров `slow` и `layout`; все — `uv run pytest -m ""`; маркеры и подмена модели разметки — `pyproject.toml`, `tests/conftest.py`).
 - Секреты: ключ OpenCode Zen в `~/.config/pdf2fb2/opencode.key` (для разработки); в сервисе — `/srv/pdf2fb2/secrets/`. В репозиторий секреты не попадают.
 - Наборы книг (`~/books/…`: рабочий, справочный, синтетика, отложенные, задания вычитки) и полки сервиса («мои книги» и «для вычитки и оценок») — `docs/reference/datasets.md`. Образцы PDF и эталоны — `~/books/samples` (не в git: авторские права и размер). Мелкие синтетические фикстуры для тестов — можно в `tests/fixtures`.

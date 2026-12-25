@@ -9,18 +9,25 @@ RUN apt-get update \
 COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
-# Слой зависимостей — по руководству uv (docs.astral.sh/uv/guides/integration/docker):
-# только pyproject.toml и uv.lock (bind-mount, в слой не попадают), кэш uv — между сборками.
-# Без README: правка README не пересобирает зависимости. Проект не ставим — его сборке
-# (uv_build) README нужен, он копируется ниже вместе с кодом.
+# uv workspace из двух пакетов (решение 0062); в образ — только пакет pdf2fb2 (`--package`),
+# лаборатория (packages/pdf2fb2-lab) не ставится, её кода нет и в контексте сборки
+# (.dockerignore). Слой зависимостей — по руководству uv (docs.astral.sh/uv/guides/
+# integration/docker, «Intermediate layers in workspaces»): только uv.lock и pyproject.toml
+# всех участников workspace (bind-mount, в слой не попадают), кэш uv — между сборками. С ними
+# uv может проверить lock (`--locked`); `--no-install-workspace` — без самих пакетов, так что
+# правка кода не пересобирает зависимости.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=uv.lock,target=uv.lock \
-    uv sync --locked --no-dev --no-install-project
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    --mount=type=bind,source=packages/pdf2fb2/pyproject.toml,target=packages/pdf2fb2/pyproject.toml \
+    --mount=type=bind,source=packages/pdf2fb2-lab/pyproject.toml,target=packages/pdf2fb2-lab/pyproject.toml \
+    uv sync --locked --no-dev --no-install-workspace --package pdf2fb2
+# pyproject лаборатории — только чтобы uv видел workspace целиком и проверил lock
+COPY pyproject.toml uv.lock ./
+COPY packages/pdf2fb2-lab/pyproject.toml ./packages/pdf2fb2-lab/
+COPY packages/pdf2fb2 ./packages/pdf2fb2
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev
+    uv sync --locked --no-dev --package pdf2fb2
 
 # конфиг сервиса — в образ (правило homeserver): ключ, журнал трат и кэш — в /secrets и /data
 COPY docker/config.toml /app/config.toml

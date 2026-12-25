@@ -1,8 +1,15 @@
 # Команды CLI
 
-*Собрано 2026-12-25 (этап 24k) из `pdf2fb2 --help`, справки подкоманд и `src/pdf2fb2/cli.py`, `src/pdf2fb2/client.py`; правится вместе с `cli.py`. Как пользоваться командами лаборатории — [`docs/guides/`](../guides/development.md).*
+*Собрано 2026-12-25 (этап 24k) из `pdf2fb2 --help`, `pdf2fb2-lab --help`, справки подкоманд и `cli.py` обоих пакетов (`packages/pdf2fb2/src/pdf2fb2/cli.py`, `client.py`; `packages/pdf2fb2-lab/src/pdf2fb2_lab/cli.py`; команды лаборатории — отдельным CLI с этапа 24i); правится вместе с `cli.py`. Как пользоваться командами лаборатории — [`docs/guides/`](../guides/development.md).*
 
-Запуск — `uv run pdf2fb2 <команда>`. `pdf2fb2 --version` — версия пакета. Команды `judge`, `synth`, `holdout` и `review-notes` требуют зависимостей лаборатории: `uv sync --extra lab`, запуск — `uv run --extra lab pdf2fb2 …`.
+Две команды — по пакету workspace ([решение 0062](../decisions/0062-lab-workspace-package.md)):
+
+- `pdf2fb2 <команда>` — конвейер и сервис (пакет `pdf2fb2`, он же в образе);
+- `pdf2fb2-lab <команда>` — лаборатория оценки (пакет `pdf2fb2-lab`, в образ не ставится; его зависимости — Playwright, Pillow, fontTools).
+
+В копии репозитория `uv sync` ставит оба пакета, запуск — `uv run pdf2fb2 …` и `uv run pdf2fb2-lab …`. `--version` — версия своего пакета.
+
+`pdf2fb2`:
 
 | команда | что делает | для кого |
 |---|---|---|
@@ -11,15 +18,20 @@
 | [`spend`](#spend) | расходы на модели по журналу | пользователь |
 | [`inspect`](#inspect) | разведка: текстовый слой, колонтитулы, закладки | разработка |
 | [`serve`](#serve) | веб-сервис: загрузка, очередь, OPDS | сервис |
-| [`bench`](#bench) | регрессионный набор: прогнать образцы и сравнить с прошлым прогоном | лаборатория |
-| [`assertions`](#assertions) | проверить FB2 утверждениями о страницах | лаборатория |
-| [`refgold`](#refgold) | эталоны справочного набора из исходников | лаборатория |
-| [`refeval`](#refeval) | оценить FB2 по эталону справочного набора | лаборатория |
-| [`synth`](#synth) | синтетический набор: PDF с эталоном по построению | лаборатория |
-| [`mutate`](#mutate) | мутации: насколько отчёт ловит каждый класс дефекта | лаборатория |
-| [`judge`](#judge) | визуальный судья: страница PDF против места книги | лаборатория |
-| [`holdout`](#holdout) | отложенный набор: прогон и только сводка цифрами | лаборатория |
-| [`review-notes`](#review-notes) | вычитка человеком: задание, замечания, раскладка по классам, замер | лаборатория |
+
+`pdf2fb2-lab`:
+
+| команда | что делает |
+|---|---|
+| [`bench`](#bench) | регрессионный набор: прогнать образцы и сравнить с прошлым прогоном |
+| [`assertions`](#assertions) | проверить FB2 утверждениями о страницах |
+| [`refgold`](#refgold) | эталоны справочного набора из исходников |
+| [`refeval`](#refeval) | оценить FB2 по эталону справочного набора |
+| [`synth`](#synth) | синтетический набор: PDF с эталоном по построению |
+| [`mutate`](#mutate) | мутации: насколько отчёт ловит каждый класс дефекта |
+| [`judge`](#judge) | визуальный судья: страница PDF против места книги |
+| [`holdout`](#holdout) | отложенный набор: прогон и только сводка цифрами |
+| [`review-notes`](#review-notes) | вычитка человеком: задание, замечания, раскладка по классам, замер |
 
 Переменные окружения: `PDF2FB2_URL` — адрес сервиса по умолчанию для `submit` и `review-notes push`/`pull` (иначе `http://localhost:8080/pdf2fb2/`); `PDF2FB2_CONFIG` — свой конфиг поверх пакетного ([`config.md`](config.md)); `PDF2FB2_PANDOC` — путь к pandoc для `refgold`.
 
@@ -66,13 +78,17 @@
 | параметр | по умолчанию | что значит |
 |---|---|---|
 | `--data` | `data` | папка данных сервиса |
-| `--host` | `0.0.0.0` | |
-| `--port` | `8000` | |
+| `--host` | `0.0.0.0` |
+| `--port` | `8000` |
 | `--no-llm` | | без моделей |
+
+## Команды лаборатории: `pdf2fb2-lab`
+
+Дальше — команды `pdf2fb2-lab`. До этапа 24i они были подкомандами `pdf2fb2` (`pdf2fb2 bench` → `pdf2fb2-lab bench`), параметры те же.
 
 ## bench
 
-`pdf2fb2 bench [--work WORK] [--runs RUNS] [--samples SAMPLES] [--no-llm] [--force] [--against AGAINST] [paths ...]` — [руководство](../guides/bench.md).
+`pdf2fb2-lab bench [--work WORK] [--runs RUNS] [--samples SAMPLES] [--no-llm] [--force] [--against AGAINST] [paths ...]` — [руководство](../guides/bench.md).
 
 | параметр | по умолчанию | что значит |
 |---|---|---|
@@ -86,42 +102,42 @@
 
 ## assertions
 
-`pdf2fb2 assertions [--all] fb2 file` — проверить FB2 файлом утверждений ([формат](assertions.md)). Печатает невыполненные (`--all` — и выполненные) и счёт; код возврата 1, если в файле есть ошибки разбора.
+`pdf2fb2-lab assertions [--all] fb2 file` — проверить FB2 файлом утверждений ([формат](assertions.md)). Печатает невыполненные (`--all` — и выполненные) и счёт; код возврата 1, если в файле есть ошибки разбора.
 
 ## refgold
 
-`pdf2fb2 refgold [--root ROOT] [names ...]` — эталоны справочного набора из исходников через pandoc ([руководство](../guides/reference-set.md)). `names` — книги из `manifest.toml` (по умолчанию все); `--root` — по умолчанию `~/books/reference`.
+`pdf2fb2-lab refgold [--root ROOT] [names ...]` — эталоны справочного набора из исходников через pandoc ([руководство](../guides/reference-set.md)). `names` — книги из `manifest.toml` (по умолчанию все); `--root` — по умолчанию `~/books/reference`.
 
 ## refeval
 
-`pdf2fb2 refeval fb2 gold` — оценить FB2 по эталону `gold/<имя>.json`; печатает метрики JSON и примеры расхождений.
+`pdf2fb2-lab refeval fb2 gold` — оценить FB2 по эталону `gold/<имя>.json`; печатает метрики JSON и примеры расхождений.
 
 ## synth
 
-`pdf2fb2 synth [--root ROOT] [names ...]` — синтетический набор ([руководство](../guides/synthetic.md)). `names` — рецепты (`synth.RECIPES`; по умолчанию все); `--root` — по умолчанию `~/books/synthetic`.
+`pdf2fb2-lab synth [--root ROOT] [names ...]` — синтетический набор ([руководство](../guides/synthetic.md)). `names` — рецепты (`synth.RECIPES`; по умолчанию все); `--root` — по умолчанию `~/books/synthetic`.
 
 ## mutate
 
-`pdf2fb2 mutate [--work WORK] [--runs RUNS] [--only ONLY] [--shares SHARES] [--save SAVE] [--jobs JOBS] [--update-catalog] [paths ...]` — [руководство](../guides/mutations.md).
+`pdf2fb2-lab mutate [--work WORK] [--runs RUNS] [--only ONLY] [--shares SHARES] [--save SAVE] [--jobs JOBS] [--update-catalog] [paths ...]` — [руководство](../guides/mutations.md).
 
 | параметр | по умолчанию | что значит |
 |---|---|---|
 | `paths` | 6 книг рабочего набора (`mutate.DEFAULT_BOOKS` из `~/books/samples`) | PDF или папки |
-| `--work` | `~/books/bench-runs/work` | |
-| `--runs` | `~/books/bench-runs/mutations` | |
+| `--work` | `~/books/bench-runs/work` |
+| `--runs` | `~/books/bench-runs/mutations` |
 | `--only` | все | мутации через запятую (`P1,T5-known`) |
 | `--shares` | `0.01,0.05,0.2` | доли мест через запятую |
 | `--save` | | сохранить мутантов: FB2 и список дефектов |
 | `--jobs` | `1` | книг одновременно (процессов) |
-| `--update-catalog` | | записать полноту по классам в `evals/defects.toml` (поле `measured`) |
+| `--update-catalog` | | записать полноту по классам в каталог `defects.toml` пакета лаборатории (поле `measured`) |
 
 ## judge
 
-`pdf2fb2 judge [--fb2 FB2] --pages PAGES [--model MODEL] [--images IMAGES] [--json JSON] pdf` — [руководство](../guides/judge.md).
+`pdf2fb2-lab judge [--fb2 FB2] --pages PAGES [--model MODEL] [--images IMAGES] [--json JSON] pdf` — [руководство](../guides/judge.md).
 
 | параметр | по умолчанию | что значит |
 |---|---|---|
-| `pdf` | — | |
+| `pdf` | — |
 | `--fb2` | рядом с PDF, `.fb2` | книга |
 | `--pages` | — (обязателен) | страницы PDF: `3,5-7` |
 | `--model` | `[stages.judge]` | модель вместо конфига |
@@ -130,13 +146,13 @@
 
 ## holdout
 
-`pdf2fb2 holdout [--work WORK] [--runs RUNS] [--no-llm] [--judge-pages N] [--judge-usd USD] [--judge-books N] [--gold] [--against AGAINST] [--resummarize RAW] root` — [руководство](../guides/holdout.md).
+`pdf2fb2-lab holdout [--work WORK] [--runs RUNS] [--no-llm] [--judge-pages N] [--judge-usd USD] [--judge-books N] [--gold] [--against AGAINST] [--resummarize RAW] root` — [руководство](../guides/holdout.md).
 
 | параметр | по умолчанию | что значит |
 |---|---|---|
 | `root` | — | папка набора с `manifest.json` |
-| `--work` | `~/books/bench-runs/work` | |
-| `--runs` | `~/books/bench-runs/holdout6` | |
+| `--work` | `~/books/bench-runs/work` |
+| `--runs` | `~/books/bench-runs/holdout6` |
 | `--no-llm` | | конвейер без моделей, без судьи |
 | `--judge-pages` | `6` | страниц на книгу (0 — без судьи) |
 | `--judge-usd` | `0.8` | потолок трат судьи на прогон |
@@ -147,7 +163,7 @@
 
 ## review-notes
 
-`pdf2fb2 review-notes [--data DATA] [--seed SEED] [--no-judge] [--book BOOK] [--pages PAGES] [--label LABEL] [--server SERVER] [--json JSON] {make,make-book,push,push-judge,pull,classify,score} folder` — [руководство](../guides/review.md).
+`pdf2fb2-lab review-notes [--data DATA] [--seed SEED] [--no-judge] [--book BOOK] [--pages PAGES] [--label LABEL] [--server SERVER] [--json JSON] {make,make-book,push,push-judge,pull,classify,score} folder` — [руководство](../guides/review.md).
 
 | действие | что делает |
 |---|---|
@@ -163,7 +179,7 @@
 |---|---|---|
 | `folder` | — | папка задания (имя папки — имя задания) |
 | `--data` | `/srv/pdf2fb2/data` | данные сервиса, где лежат книги задания (читаются, не пишутся) |
-| `--seed` | `2026122415` | |
+| `--seed` | `2026122415` |
 | `--no-judge` | | `make`: без судьи на страницах |
 | `--book` | | `make-book`: id книги в сервисе |
 | `--pages` | | `make-book`: страницы PDF, «18-79» |

@@ -507,6 +507,11 @@ def check_coverage(
         if p.kind in ("image", "formula"):
             in_images.update(p.sources)  # текст рисунка ушёл в книгу картинкой
         book_words += words(p.text)
+    # метка примечания «12.» — в <title> сноски, ссылка «[12]» в тексте — <a>: в книге они
+    # есть, но не текстом абзаца (23g, концевые примечания Gutenberg и Lessig)
+    nrefs = Counter(note_refs(book))
+    for n in book.notes:
+        book_words += words(n.label) * (1 + nrefs[n.id])
     pool: Counter[str] = Counter(book_words)
     # дефисы внутри слов книги тоже режем: «по-видимому» → «по», «видимому» (как и в источнике).
     # Три прохода: однозначные слова всего документа; переносы раздельно («по|видимому» —

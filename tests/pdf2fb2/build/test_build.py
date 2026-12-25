@@ -341,6 +341,8 @@ def test_bracket_endnotes_gutenberg(tmp_path):
     assert "[1]" not in inline_text(p.inlines)
     report = checks.run(ir, built.book, extra_dropped=built.dropped)
     assert status_of(report, "происхождение") == checks.OK, report.markdown()
+    # «[1]» ссылки и метки примечаний — в книге ссылкой и заголовком сноски, не потеряны
+    assert status_of(report, "покрытие слов") == checks.OK, report.markdown()
 
 
 def test_endnotes_after_each_chapter_numbered_through(tmp_path):

@@ -291,7 +291,7 @@ def test_wide_space_after_period_does_not_split_paragraph(tmp_path):
     line(pg, y, [(head, 10, 0)], justify=False)
     tail(pg, y, 40 + pymupdf.get_text_length(head, "tiro", 10) + 11, "As through a veil")
     y += 14
-    line(pg, y, [("A new paragraph begins with a red line and is short.", 10, 0)], x=52, justify=False)
+    line(pg, y, [("A new paragraph begins with a red line.", 10, 0)], x=52, justify=False)
     pdf = tmp_path / "p6.pdf"
     doc.save(pdf)
     ir = extract(pdf)

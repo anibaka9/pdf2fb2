@@ -486,7 +486,7 @@ def _same_line(prev: Line, ln: Line) -> bool:
     return -0.3 * em <= gap < SAME_LINE_GAP_BLOCKS * em
 
 
-SAME_LINE_GAP = 1.5  # наибольший просвет между частями строки одного блока, em (ячейки таблицы — дальше)
+SAME_LINE_GAP = 1.5  # просвет между частями строки одного блока, em (ячейки таблицы — дальше)
 SAME_LINE_GAP_BLOCKS = 0.6  # то же для частей из разных блоков, em
 
 

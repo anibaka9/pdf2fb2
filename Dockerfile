@@ -9,10 +9,18 @@ RUN apt-get update \
 COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+# Слой зависимостей — по руководству uv (docs.astral.sh/uv/guides/integration/docker):
+# только pyproject.toml и uv.lock (bind-mount, в слой не попадают), кэш uv — между сборками.
+# Без README: правка README не пересобирает зависимости. Проект не ставим — его сборке
+# (uv_build) README нужен, он копируется ниже вместе с кодом.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    --mount=type=bind,source=uv.lock,target=uv.lock \
+    uv sync --locked --no-dev --no-install-project
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --locked --no-dev --no-install-project
 COPY src ./src
-RUN uv sync --locked --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev
 
 # конфиг сервиса — в образ (правило homeserver): ключ, журнал трат и кэш — в /secrets и /data
 COPY docker/config.toml /app/config.toml

@@ -1,6 +1,6 @@
 # Хуки pre-commit (этап 24a). Включить у себя: uv run pre-commit install
 # Ruff — локальным хуком через `uv run`: та же версия, что в uv.lock, без скачивания
-# отдельного репозитория хуков (см. decisions.md, «Локальные проверки»).
+# отдельного репозитория хуков (см. docs/decisions/0050-local-checks.md).
 repos:
   - repo: local
     hooks:

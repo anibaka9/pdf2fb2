@@ -2,7 +2,7 @@
 # там достаточно указать то, что меняется. В сервисе — /srv/pdf2fb2/secrets/config.toml.
 
 [api]
-# OpenCode Zen: оплата с баланса, разрешён для сторонних клиентов (см. docs/decisions.md)
+# OpenCode Zen: оплата с баланса, разрешён для сторонних клиентов (см. docs/decisions/0003-zen-not-go.md)
 base_url = "https://opencode.ai/zen/v1"
 key_file = "~/.config/pdf2fb2/opencode.key"
 budget_usd = 5.0  # потолок по журналу расходов: дальше вызовы прекращаются
@@ -25,7 +25,7 @@ reasoning_effort = "none"
 json = true
 
 [stages.review]  # рецензент: один вызов на книгу — скелет, выборка страниц текстом и картинкой
-# «рассуждения» low: на образцах находит заметно больше настоящих бед, чем none (decisions.md)
+# «рассуждения» low: на образцах находит заметно больше настоящих бед, чем none (docs/decisions/0025)
 model = "qwen3.8-flash"
 max_tokens = 16000
 reasoning_effort = "low"
@@ -45,7 +45,7 @@ reasoning_effort = "none"
 timeout = 180
 
 [stages.repair]  # этап 19: переделка разорванных таблиц — картинка области + строки слоя с id
-# «рассуждения» low: без них модель теряла строку или путала шапку в 4 из 7 таблиц (decisions.md)
+# «рассуждения» low: без них модель теряла строку или путала шапку в 4 из 7 таблиц (docs/decisions/0028)
 model = "qwen3.8-flash"
 max_tokens = 8000
 reasoning_effort = "low"
@@ -63,7 +63,7 @@ timeout = 180
 [stages.judge]  # этап 20, шаг 6: визуальный судья лаборатории (не конвейер) — пара картинок
 # «страница PDF — место книги», ответ — классы каталога. gemini-3.8-flash (0.75/3.75) с
 # «рассуждениями» low: на замере полнота заметно выше qwen3.8-flash и gpt-6-luna, ~$0.005
-# за страницу (decisions.md 2026-12-24). Без low (по умолчанию) — 5 тыс. токенов рассуждений.
+# за страницу (docs/decisions/0036). Без low (по умолчанию) — 5 тыс. токенов рассуждений.
 model = "gemini-3.8-flash"
 max_tokens = 6000
 reasoning_effort = "low"

@@ -109,6 +109,6 @@ uv run pdf2fb2 assertions книга.fb2 файл.txt --all                     
 
 - [`docs/README.md`](docs/README.md) — карта документации и правила.
 - [`docs/explanation/architecture.md`](docs/explanation/architecture.md) — как устроено (по шаблону arc42): контекст, блоки, сценарии, где код и где модели, проверки, технический долг.
-- [`docs/decisions.md`](docs/decisions.md) — почему сделано так.
+- [`docs/decisions/`](docs/decisions/README.md) — почему сделано так: решения (ADR), по файлу на решение.
 - [`docs/process/plan.md`](docs/process/plan.md) — что сделано и что дальше.
 - [`docs/research/2026-12-24-evals.md`](docs/research/2026-12-24-evals.md) — как оценивать качество: при разработке и в отчёте, проверка самих оценщиков (предложение 2026-12-24); замеры — [`docs/reports/`](docs/reports/), итог — [`docs/explanation/quality.md`](docs/explanation/quality.md), наборы книг — [`docs/reference/datasets.md`](docs/reference/datasets.md).

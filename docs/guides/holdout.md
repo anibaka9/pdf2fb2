@@ -22,4 +22,6 @@ uv run python -I -m pdf2fb2_lab.holdout_pool select gutenberg    # выбор п
 uv run python -I -m pdf2fb2_lab.holdout_pool manifest            # manifest.json набора
 ```
 
+Эталон Викитеки собирается без шаблона `{{ВАР}}`: тот печатает страницу ещё раз в современной орфографии, а в PDF этой копии нет. Пересобрать HTML эталона из уже скачанного `gold.wiki` — `python -I -m pdf2fb2_lab.holdout_pool wsparse <папка _dl/ws-…>` ([0066](../decisions/0066-foreign-scan-layer.md)).
+
 Папка набора и зерно выбора — константы `ROOT` и `SEED` модуля (сейчас — holdout6). Следующий набор — `holdout7`, с новой папкой и новым зерном, когда понадобится итоговая проверка (после первых доработок этапа 23).

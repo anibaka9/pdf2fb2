@@ -1,6 +1,6 @@
 # pdf2fb2 — правила работы
 
-Сначала прочитай `README.md`, `docs/README.md` (карта документации и правила), `docs/explanation/architecture.md`, `docs/process/plan.md`.
+Сначала прочитай `README.md`, `docs/README.md` (карта документации и правила), `docs/guides/development.md` (разработка и лаборатория; команды — `docs/reference/cli.md`), `docs/explanation/architecture.md`, `docs/process/plan.md`.
 
 ## Режим работы
 

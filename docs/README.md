@@ -4,7 +4,7 @@
 
 ## Правила
 
-1. **Живые документы правятся вместе с кодом.** `explanation/`, `reference/`, `process/` (и `guides/`, когда появится) описывают текущее состояние: правка, которая меняет поведение, правит и их в том же PR.
+1. **Живые документы правятся вместе с кодом.** `guides/`, `explanation/`, `reference/`, `process/` описывают текущее состояние: правка, которая меняет поведение, правит и их в том же PR.
 2. **Снимки не правятся.** `research/` и `reports/` — файлы с датой в имени (`ГГГГ-ММ-ДД-*.md`): исследование или замер на свой день. Устарел — пишут новый снимок, старый остаётся как есть (допустимо только чинить ссылки при переносах).
 3. **Решение не переписывают, а заменяют.** Решение — файл ADR в `decisions/` (шаблон — `decisions/template.md`); если от него отказались — новый ADR «заменяет NNNN», который говорит, что изменилось и почему, а у старого статус «заменено NNNN». Цифры замеров — отчётом в `reports/`, в ADR — ссылка.
 4. **В плане — только будущее.** `process/plan.md` держит открытые пункты; сделанное уходит в решения, отчёты и историю.
@@ -15,7 +15,22 @@
 | файл | вид | что в нём |
 |---|---|---|
 | [`explanation/architecture.md`](explanation/architecture.md) | объяснение | как устроена система: конвейер, модули, проверки, риски |
+| [`explanation/report-trust.md`](explanation/report-trust.md) | объяснение | отчёт проверок: что делает код, что модели, чему доверять и что смотреть глазами |
 | [`explanation/quality.md`](explanation/quality.md) | объяснение | итог этапа 20: что выяснили об оценке, приоритеты доработки |
+| [`guides/development.md`](guides/development.md) | руководство | разработка: установка, хуки, `./check`, ключ и образцы; список руководств |
+| [`guides/bench.md`](guides/bench.md) | руководство | регрессионный набор `bench`, проверка книги утверждениями |
+| [`guides/reference-set.md`](guides/reference-set.md) | руководство | справочный набор: эталоны `refgold`, оценка `refeval` |
+| [`guides/judge.md`](guides/judge.md) | руководство | визуальный судья `judge` |
+| [`guides/review.md`](guides/review.md) | руководство | книги для замеров на полке оценок, вычитка человеком `review-notes` |
+| [`guides/synthetic.md`](guides/synthetic.md) | руководство | синтетический набор `synth` |
+| [`guides/holdout.md`](guides/holdout.md) | руководство | отложенный набор `holdout` |
+| [`guides/mutations.md`](guides/mutations.md) | руководство | мутации `mutate`: что ловит отчёт |
+| [`guides/deploy.md`](guides/deploy.md) | руководство | сервер и выкладка |
+| [`reference/cli.md`](reference/cli.md) | справка | все команды `pdf2fb2` и их параметры |
+| [`reference/config.md`](reference/config.md) | справка | конфиг: `[api]`, модели по этапам, переменные окружения |
+| [`reference/checks.md`](reference/checks.md) | справка | проверки отчёта: что сверяет каждая, итог, пороги, чего отчёт не проверяет |
+| [`reference/assertions.md`](reference/assertions.md) | справка | формат утверждений о страницах |
+| [`reference/defects.md`](reference/defects.md) | справка | каталог дефектов: поля и классы (`evals/defects.toml`) |
 | [`reference/datasets.md`](reference/datasets.md) | справка | наборы книг на диске и полки сервиса, что засвечено |
 | [`process/plan.md`](process/plan.md) | процесс | план работ |
 | [`process/workflow.md`](process/workflow.md) | процесс | как вести одну доработку качества |

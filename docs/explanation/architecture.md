@@ -264,7 +264,7 @@ sequenceDiagram
 
 ### 10.1 Лаборатория оценки (этап 20)
 
-Отдельно от отчёта — инструменты оценки при разработке; в конвейер не входят. Как ими пользоваться и что они намерили — `docs/research/2026-12-24-evals.md` и отчёты в `docs/reports/` (итог — [`quality.md`](quality.md); карта — [`docs/README.md`](../README.md)).
+Отдельно от отчёта — инструменты оценки при разработке; в конвейер не входят. Как ими пользоваться — [`docs/guides/`](../guides/development.md) и [`docs/reference/cli.md`](../reference/cli.md); как задуманы и что намерили — `docs/research/2026-12-24-evals.md` и отчёты в `docs/reports/` (итог — [`quality.md`](quality.md); карта — [`docs/README.md`](../README.md)).
 
 | Модуль | Что делает |
 |---|---|

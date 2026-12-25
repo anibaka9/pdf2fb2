@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# ./check — локальные проверки перед PR (этап 24a; GitHub Actions не берём).
+#
+#   ./check            по изменениям относительно origin/main решает, что гонять
+#   ./check --full     все проверки и все тесты — перед PR, итог вставить в описание PR
+#   ./check --base REF сравнивать не с origin/main, а с REF
+#
+# Что гоняется:
+#   lint   — pre-commit run --all-files (ruff check, ruff format --check); всегда, кроме
+#            случая «изменений нет вовсе»;
+#   tests  — изменились только docs/** и *.md → без тестов;
+#            код, тесты, pyproject.toml, uv.lock или что-то ещё → быстрые тесты ($PYTEST_FAST);
+#            --full → все тесты ($PYTEST_FULL).
+# Быстрые тесты — `uv run pytest` с опциями по умолчанию из pyproject.toml (addopts: там
+# этап 24b исключит медленные маркеры); все — `uv run pytest -m ""` (снимает отбор по маркерам).
+# Изменения — коммиты ветки после общего предка с базой плюс незакоммиченные и новые файлы.
+# В конце печатается итог в Markdown — для описания PR. Код возврата ≠ 0, если что-то упало.
+set -uo pipefail
+cd "$(dirname "$0")"
+
+full=0
+base=origin/main
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --full) full=1 ;;
+        --base) shift; base="${1:?--base: нужна ссылка}" ;;
+        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "check: непонятный аргумент: $1 (см. ./check --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+PYTEST_FAST=(uv run --frozen pytest)
+PYTEST_FULL=(uv run --frozen pytest -m "")
+LINT=(uv run --frozen pre-commit run --all-files)
+
+# --- что изменилось ---------------------------------------------------------
+changed=$(
+    {
+        git diff --name-only "$base"... 2>/dev/null || echo "?нет базы $base"
+        git diff --name-only HEAD
+        git ls-files --others --exclude-standard
+    } | sort -u
+)
+if [[ "$changed" == *"?нет базы"* ]]; then
+    echo "check: не найдена база $base (git fetch?) — гоню всё" >&2
+    changed=$(echo "$changed" | grep -v '^?нет базы')
+    full=1
+fi
+n_changed=$(printf '%s' "$changed" | grep -c . || true)
+
+code_changed=0
+while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    case "$f" in
+        docs/*|*.md) ;;
+        *) code_changed=1 ;;
+    esac
+done <<< "$changed"
+
+if [ "$full" = 1 ]; then
+    mode="--full"; run_lint=1; tests=full
+elif [ "$n_changed" = 0 ]; then
+    mode="изменений нет"; run_lint=0; tests=none
+elif [ "$code_changed" = 1 ]; then
+    mode="по изменениям: код"; run_lint=1; tests=fast
+else
+    mode="по изменениям: только документы"; run_lint=1; tests=none
+fi
+
+# --- прогон -------------------------------------------------------------------
+summary=()
+failed=0
+log=$(mktemp -t check.XXXXXX)
+trap 'rm -f "$log"' EXIT
+
+step() {  # step <имя> <команда...>
+    local name=$1; shift
+    local cmd; cmd=$(printf '%q ' "$@"); cmd=${cmd% }   # пустой аргумент виден как ''
+    echo "==> $name: $cmd"
+    local t0=$SECONDS rc
+    "$@" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    local dt=$((SECONDS - t0)) mark=ok
+    [ "$rc" = 0 ] || { mark="УПАЛО (код $rc)"; failed=1; }
+    local detail=""
+    if [[ "$name" == tests* ]]; then
+        # последняя строка pytest вида «===== 207 passed, 1 skipped in 104.31s =====»
+        detail=$(grep -E '^=+ .*(passed|failed|error|no tests ran).* =+$' "$log" | tail -1 \
+            | sed -E 's/^=+ //; s/ =+$//')
+    else
+        detail=$(grep -cE '\.+(Passed|Skipped)$' "$log" || true)
+        detail="хуков пройдено: $detail"
+        local bad
+        bad=$(grep -E '\.+Failed$' "$log" | sed -E 's/\.+Failed$//' | paste -sd, -)
+        [ -n "$bad" ] && detail="$detail; упали: $bad"
+    fi
+    summary+=("| $name | \`$cmd\` | $mark | ${dt} с | $detail |")
+}
+
+[ "$run_lint" = 1 ] && step lint "${LINT[@]}"
+case "$tests" in
+    fast) step "tests (быстрые)" "${PYTEST_FAST[@]}" ;;
+    full) step "tests (все)" "${PYTEST_FULL[@]}" ;;
+esac
+
+# --- итог для описания PR -----------------------------------------------------
+rev=$(git rev-parse --short HEAD)
+dirty=""; [ -n "$(git status --porcelain)" ] && dirty=" + незакоммиченные правки"
+echo
+echo "### ./check"
+echo
+echo "Ревизия \`$rev\`$dirty, база \`$base\`, изменено файлов: $n_changed; режим: $mode."
+echo
+if [ ${#summary[@]} = 0 ]; then
+    echo "Ничего не гонялось."
+else
+    echo "| шаг | команда | итог | время | подробно |"
+    echo "|---|---|---|---|---|"
+    printf '%s\n' "${summary[@]}"
+fi
+[ "$tests" = none ] && [ "$run_lint" = 1 ] && echo && echo "Тесты не гонялись: изменены только документы."
+echo
+[ "$failed" = 0 ] && echo "**Итог: всё прошло.**" || echo "**Итог: есть ошибки.**"
+exit "$failed"

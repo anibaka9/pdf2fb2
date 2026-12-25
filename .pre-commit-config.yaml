@@ -1,0 +1,18 @@
+# Хуки pre-commit (этап 24a). Включить у себя: uv run pre-commit install
+# Ruff — локальным хуком через `uv run`: та же версия, что в uv.lock, без скачивания
+# отдельного репозитория хуков (см. decisions.md, «Локальные проверки»).
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format --check
+        entry: uv run --frozen ruff format --check
+        language: system
+        types_or: [python, pyi]
+        require_serial: true

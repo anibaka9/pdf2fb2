@@ -138,6 +138,18 @@ RECIPES: list[dict] = [
         feat="scan footnotes header hyphen",
         layer="none",
     ),
+    # хороший дореформенный слой (как у Викитеки): tesseract не знает ѣ и і — сверка слоя не
+    # должна принять его за чужой плохой (23c2)
+    dict(
+        name="syn-ru-scan-do-good",
+        lang="ru",
+        src="ru-do-turgenev",
+        seed=35,
+        font="p052",
+        feat="scan footnotes header hyphen",
+        layer="corrupt",
+        rate=0.02,
+    ),
     dict(
         name="syn-ru-scan-3",
         lang="ru",
@@ -1164,6 +1176,7 @@ def build(rc: dict, root: Path = ROOT, log=print) -> dict:
                 rc["seed"],
                 rc.get("layer", "corrupt"),
                 rc.get("rate", 0.12),
+                dpi=rc.get("dpi", 150),
                 font=Path(FONTS["dejavu"][0]),
             )
     else:

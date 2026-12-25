@@ -584,6 +584,17 @@ def render_page(pdf: Path, page0: int) -> bytes:
 # --- запрос и проверка ответа ----------------------------------------------------------
 
 
+# что в сводке проверок зависит от кэша моделей, а не от книги: цена этапа ($0 из кэша) и
+# число новых вызовов. Иначе повторный прогон той же книги меняет запрос рецензента, и он
+# вызывается заново за деньги (holdout7: $0.02–0.06 на повтор)
+_VOLATILE = re.compile(r"[;,]?\s*\$\d+(?:\.\d+)?|,?\s*llm_calls: \d+|\s*\(из кэша \d+\)")
+
+
+def stable(text: str) -> str:
+    """Текст проверки без того, что меняется от прогона к прогону (`_VOLATILE`)."""
+    return _VOLATILE.sub("", text)
+
+
 def build_prompt(
     doc: Doc,
     book: Book,
@@ -599,8 +610,8 @@ def build_prompt(
     for c in report_checks:
         if c.name in ("рецензент", "правила сборки"):
             continue
-        checks_txt.append(f"- {c.status}: {c.name} — {c.summary}")
-        checks_txt += [f"  - {d[:120]}" for d in c.details[:4]]
+        checks_txt.append(f"- {c.status}: {c.name} — {stable(c.summary)}")
+        checks_txt += [f"  - {stable(d)[:120]}" for d in c.details[:4]]
     by_page: dict[int, list[Item]] = defaultdict(list)
     for it in book_items(book):
         for p in item_pages0(it.sources):

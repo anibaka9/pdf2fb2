@@ -149,3 +149,43 @@ def test_foreign_layer_good_kept(monkeypatch):
     assert res.pages == [] and res.agreement >= 0.9
     # страниц-картинок нет — и проверять нечего
     assert foreign_layer(_doc({0: good}, cover=0.1), None).sampled == 0
+
+
+# дореформенный текст: как его печатает слой (Викитека), как читает tesseract (rus) и как —
+# плохой чужой слой IA («ъ» вместо «ѣ», ни одной ѣ)
+OLD_LAYER = (
+    "Онъ хотѣлъ сдѣлать это непремѣнно, но человѣкъ въ часовнѣ молчалъ; "
+    "свиданія не было, и молчаніе его голова помнила долго "
+)
+OLD_TESS = (
+    "Онь хотьль сдьлать это непремьнно, но человьк вь часовнь молчаль; "
+    "свиданя не было, и молчаше его голова помнила долго "
+)
+OLD_IA = (
+    "Онъ хотълъ сдълать это непремънно, но человъкъ въ часовнъ молчалъ; "
+    "свиданiя не было, и молчанiе его голова помнила долго "
+)
+
+
+def test_old_orthography_layer_agreement():
+    from pdf2fb2.checks.witness import norm_words
+    from pdf2fb2.extract.ocr import layer_agreement
+
+    lay, img, ia = norm_words(OLD_LAYER), norm_words(OLD_TESS), norm_words(OLD_IA)
+    assert layer_agreement(img, lay) < 0.4  # как раньше: ошибки tesseract — против слоя
+    assert layer_agreement(img, lay, old=True) == 1.0
+    # ошибка слоя не прощается: «хотълъ» в слое — не «хотѣлъ», какой бы ни был tesseract
+    assert layer_agreement(img, ia, old=True) <= 0.5
+    # современный текст — то же, что прежняя сверка (пересечение мешков слов)
+    modern = norm_words("Мой дядя самых честных правил, когда не в шутку занемог")
+    assert layer_agreement(modern[:-1], modern) == pytest.approx(len(modern[:-1]) / len(modern))
+
+
+def test_foreign_layer_old_orthography(monkeypatch):
+    from pdf2fb2.extract.ocr import foreign_layer
+
+    _tess_with(monkeypatch, lambda p: (OLD_TESS * 3).strip())
+    good = foreign_layer(_doc({i: (OLD_LAYER * 3).strip() for i in range(8)}), None)
+    assert good.old and good.pages == [] and good.agreement == 1.0
+    bad = foreign_layer(_doc({i: (OLD_IA * 3).strip() for i in range(8)}), None)
+    assert not bad.old and bad.pages == list(range(8))

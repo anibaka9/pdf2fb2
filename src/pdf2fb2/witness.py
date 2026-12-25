@@ -32,7 +32,8 @@ from pathlib import Path
 
 from pdf2fb2.book import Book
 from pdf2fb2.checks import OK, WARN, Check, Piece, pieces
-from pdf2fb2.extract import DROPPED, Doc, Line, norm_key
+from pdf2fb2.extract import DROPPED, Doc, Line
+from pdf2fb2.text import norm_key
 
 # --- сверка с картинкой ---------------------------------------------------------------
 

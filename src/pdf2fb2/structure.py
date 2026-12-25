@@ -26,19 +26,19 @@ from collections import Counter
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-from pdf2fb2.build import _NOTES_TITLE
+from pdf2fb2.build import NOTES_TITLE
 from pdf2fb2.extract import BODY, Doc, Line
 from pdf2fb2.headings import (
     Ctx,
     Entry,
     Found,
     Heading,
-    _bold,
-    _caps,
-    _in_region,
-    _number,
-    _rows,
+    in_region,
+    is_bold,
+    is_caps,
+    line_rows,
     norm,
+    number_depth,
     styled_groups,
 )
 from pdf2fb2.llm import BudgetExceeded, Client, LLMError
@@ -206,7 +206,7 @@ def candidates(
         text = " ".join(ln.text.strip() for ln in g).replace("\u00ad", "")
         if len(text) > 160 or not re.search(r"[^\W\d_]{2}", text):
             continue
-        if _LIST.match(text) or g[0].id in listed or _NOTES_TITLE.match(text.strip()):
+        if _LIST.match(text) or g[0].id in listed or NOTES_TITLE.match(text.strip()):
             continue  # пункт списка; «Примечания» — блок концевых сносок, его собирает сборка
         nxt = flow[p][i + 1] if i + 1 < len(flow[p]) else None
         after = nxt.text.strip() if nxt is not None else ""
@@ -218,26 +218,31 @@ def candidates(
             continue  # середина абзаца
         # хвост жирного абзаца: строка выше того же начертания, вплотную, а сама строка —
         # без номера и не капсом
-        if prev is not None and _continues(prev, g[0]) and not _number(text) and not _caps(text):
+        if (
+            prev is not None
+            and _continues(prev, g[0])
+            and not number_depth(text)
+            and not is_caps(text)
+        ):
             continue
         taken.update(ln.id for ln in g)
         marks: list[str] = []
         score = 0
         size = max(ln.size for ln in g)
-        d = _number(text)
+        d = number_depth(text)
         if d:
             marks.append("номер " + text.split()[0])
             score += 2
         if size >= body_size + 0.4:
             marks.append(f"кегль {size:g} (текст {body_size:g})")
             score += 2
-        if all(_bold(ln) for ln in g):
+        if all(is_bold(ln) for ln in g):
             marks.append("жирный")
             score += 1
-        if _caps(text):
+        if is_caps(text):
             marks.append("капс")
             score += 1
-        if _in_region(g[0], doc.pages[g[0].page].layout, ("section-header", "title")):
+        if in_region(g[0], doc.pages[g[0].page].layout, ("section-header", "title")):
             marks.append("разметка: заголовок")
             score += 1
         if not marks:
@@ -274,9 +279,9 @@ def _continues(a: Line, b: Line) -> bool:
     mid = abs((a.bbox[0] + a.bbox[2]) - (b.bbox[0] + b.bbox[2])) < 6
     if not (left or mid):
         return False
-    same_bold = _bold(a) and _bold(b)
-    same_caps = _caps(a.text) and _caps(b.text)
-    return (same_bold or same_caps) and not _NUM_DOT.match(b.text) and not _number(b.text)
+    same_bold = is_bold(a) and is_bold(b)
+    same_caps = is_caps(a.text) and is_caps(b.text)
+    return (same_bold or same_caps) and not _NUM_DOT.match(b.text) and not number_depth(b.text)
 
 
 def _list_items(flow: dict[int, list[Line]]) -> set[str]:
@@ -310,18 +315,18 @@ def _plain_lines(ctx: Ctx, skip: set[str]) -> list[list[Line]]:
         if p in ctx.skip_pages or ctx.doc.pages[p].ocr:
             continue
         lines = [ln for ln in ctx.by_page.get(p, []) if ln.role == BODY]
-        rows = _rows(lines)
+        rows = line_rows(lines)
         for k, r in enumerate(rows):
             t = r.text.strip()
             if any(ln.id in skip for ln in r.lines) or len(r.lines) > 1:
                 continue
             layout = ctx.doc.pages[p].layout
-            if _in_region(r.lines[0], layout, ("table", "picture", "caption", "formula")):
+            if in_region(r.lines[0], layout, ("table", "picture", "caption", "formula")):
                 continue
             nxt = rows[k + 1].text.strip() if k + 1 < len(rows) else ""
             small_caps = (
-                _caps(t)
-                and _bold(r.lines[0])
+                is_caps(t)
+                and is_bold(r.lines[0])
                 and len(t) <= 60
                 and ctx.body_size - 3 <= r.size < ctx.body_size
             )

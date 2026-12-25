@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
@@ -34,9 +33,11 @@ from pdf2fb2.book import (
     Section,
     Styled,
     Table,
+    inline_text,
     plain,
 )
-from pdf2fb2.extract import DROPPED, HEADER, Doc, Line, norm_key
+from pdf2fb2.extract import DROPPED, HEADER, Doc, Line
+from pdf2fb2.text import norm_key, words
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 _RANK = {OK: 0, WARN: 1, FAIL: 2}
@@ -236,22 +237,6 @@ class Piece:
     first: bool = False  # первый абзац блока (шапка врезки)
 
 
-def _inline_text(inlines: list[Inline]) -> str:
-    """Текст без меток сносок: метка «1» — не слово источника, а ссылка."""
-    out: list[str] = []
-    for x in inlines:
-        match x:
-            case NoteRef():
-                pass
-            case Styled(style="sup" | "sub", children=c):
-                out.append(f" {_inline_text(c)} ")
-            case Styled(children=c) | Link(children=c):
-                out.append(_inline_text(c))
-            case _:
-                out.append(plain([x]))
-    return "".join(out)
-
-
 _MARK = re.compile(r"\d{1,3}")
 _FUNCS = frozenset(
     "sin cos tan tg cot ctg sec csc sinh cosh tanh coth arcsin arccos arctan arctg log lg"
@@ -296,14 +281,14 @@ def _paras(kind: str, paras: list[Para]) -> Iterator[Piece]:
     for i, p in enumerate(paras):
         n, end = _sup_marks(p.inlines)
         last = i == len(paras) - 1
-        yield Piece(kind, _inline_text(p.inlines), list(p.sources), end, n, last, i == 0)
+        yield Piece(kind, inline_text(p.inlines), list(p.sources), end, n, last, i == 0)
 
 
 def _blocks(kind: str, blocks) -> Iterator[Piece]:
     for b in blocks:
         match b:
             case Section():
-                yield from _section(b)
+                yield from section_pieces(b)
             case Para():
                 code = (
                     len(b.inlines) == 1
@@ -312,13 +297,13 @@ def _blocks(kind: str, blocks) -> Iterator[Piece]:
                 )
                 k = "subtitle" if b.subtitle else ("code" if code and kind == "para" else kind)
                 n, end = _sup_marks(b.inlines)
-                yield Piece(k, _inline_text(b.inlines), b.sources, end, n)
+                yield Piece(k, inline_text(b.inlines), b.sources, end, n)
             case EmptyLine():
                 yield Piece("empty", "", b.sources)
             case Image():
                 yield Piece("formula" if b.formula else "image", b.title, b.sources)
             case Table():
-                text = " ".join(_inline_text(c.inlines) for row in b.rows for c in row)
+                text = " ".join(inline_text(c.inlines) for row in b.rows for c in row)
                 yield Piece("table", text, b.sources)
             case Cite():
                 yield Piece("cite", "", b.sources)
@@ -328,7 +313,8 @@ def _blocks(kind: str, blocks) -> Iterator[Piece]:
                 yield from _paras("poem", b.title + [p for st in b.stanzas for p in st])
 
 
-def _section(s: Section) -> Iterator[Piece]:
+def section_pieces(s: Section) -> Iterator[Piece]:
+    """Куски раздела по порядку: заголовок, эпиграфы, содержимое, вложенные разделы."""
     yield from _paras("title", s.title)
     for ep in s.epigraphs:
         yield Piece("epigraph", "", ep.sources)
@@ -338,7 +324,7 @@ def _section(s: Section) -> Iterator[Piece]:
 
 def pieces(book: Book) -> Iterator[Piece]:
     for s in book.sections:
-        yield from _section(s)
+        yield from section_pieces(s)
     for n in book.notes:
         yield from _blocks("note", n.content)
 
@@ -390,17 +376,7 @@ def note_refs(book: Book) -> list[str]:
 
 # --- слова -----------------------------------------------------------------------------
 
-_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _HYPHENS = "-\u2010\u2011\u00ad"
-
-
-def norm_text(s: str) -> str:
-    s = unicodedata.normalize("NFKC", s).lower().replace("ё", "е").replace("\u00ad", "")
-    return s
-
-
-def words(s: str) -> list[str]:
-    return _WORD.findall(norm_text(s))
 
 
 _OPTIONAL = "\x00"
@@ -738,7 +714,7 @@ INNER_MIN = 20  # абзацев врезок и концов стихов ме�
 _PAGE_MARK = re.compile(r"\[\s*[0-9ivxlcdm]{1,5}\s*\]$", re.I)  # «…young ladies of [241]»
 
 
-def _broken(p: Piece, nxt: Piece | None = None) -> bool:
+def is_broken(p: Piece, nxt: Piece | None = None) -> bool:
     """Абзац оборван посреди предложения: кончается буквой, запятой, дефисом или скобкой,
     надстрочной цифрой после слова (нераспознанная ссылка на сноску внизу страницы) или
     меткой страницы оригинала «[241]», после которой абзац продолжается со строчной (метка
@@ -782,13 +758,13 @@ def check_shape(book: Book) -> Check:
         if (p.kind == "cite" and counted(i, p) and not (p.first and len(p.text.strip()) <= 120))
         or (p.kind == "poem" and p.last and p.text)
     ]
-    ib = [p for p in inner if _broken(p, nxt[id(p)])]
+    ib = [p for p in inner if is_broken(p, nxt[id(p)])]
     ri = len(ib) / len(inner) if inner else 0.0
     numbers: dict = {"paras": len(paras), "inner": len(inner), "broken_inner": round(ri, 4)}
     if len(paras) < 20:
         short = f"абзацев для оценки мало ({len(paras)})"
         return Check("форма абзацев", OK, short, [], numbers)
-    broken = [p for p in paras if _broken(p, nxt[id(p)])]
+    broken = [p for p in paras if is_broken(p, nxt[id(p)])]
     hyph = [p for p in paras if re.search(r"[^\W\d_][-\u2010]$", p.text.strip())]
     rb, rh = len(broken) / len(paras), len(hyph) / len(paras)
     inner_bad = len(inner) >= INNER_MIN and ri > BROKEN_WARN

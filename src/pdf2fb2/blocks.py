@@ -60,7 +60,8 @@ def family(font: str) -> str:
     return re.sub(r"(PS|MT|PSMT|Bold|Italic|Regular|It|Bd)+$", "", f).lower()
 
 
-def _dominant_family(lines: list[Line]) -> str:
+def dominant_family(lines: list[Line]) -> str:
+    """Семейство шрифта, которым набрано больше всего знаков строк."""
     c: Counter[str] = Counter()
     for ln in lines:
         for s in ln.spans:
@@ -197,7 +198,7 @@ def frames(lines_by_page: dict[int, list[Line]], body_fam: str, body: float) -> 
             ln
             for ln in lines
             if abs(ln.size - body) < 0.6
-            and (not body_fam or _dominant_family([ln]) == body_fam)
+            and (not body_fam or dominant_family([ln]) == body_fam)
             and len(ln.text.strip()) > 20
         ]
         if len(main) < 3:
@@ -311,7 +312,7 @@ def signature(
         if pos.startswith("отступ") and float(pos.split()[1]) >= 2 * body:
             return ("скан", pos)
         return None
-    fam = _dominant_family(pi.lines)
+    fam = dominant_family(pi.lines)
     size = round(statistics.median(ln.size for ln in pi.lines) * 2) / 2
     fill = _fill_of(pi.lines, art)
     other_font = (fam != body_fam and bool(body_fam)) or abs(size - body) >= 0.4

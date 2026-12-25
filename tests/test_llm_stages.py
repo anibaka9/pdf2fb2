@@ -4,8 +4,7 @@ import json
 import re
 from collections import Counter
 
-from pdf2fb2.book import Book, Section, para
-from pdf2fb2.checks import _inline_text
+from pdf2fb2.book import Book, Section, inline_text, para
 from pdf2fb2.extract import extract
 from pdf2fb2.llm import Reply
 from pdf2fb2.profile import apply_profile, make_profile
@@ -24,7 +23,7 @@ class FakeClient:
 
 
 def texts(sec: Section) -> list[str]:
-    return [_inline_text(p.inlines) for p in sec.content]
+    return [inline_text(p.inlines) for p in sec.content]
 
 
 def test_proofread_merges_and_hyphens():
@@ -152,7 +151,7 @@ def test_proofread_merges_inside_cite():
     sec = Section(content=[para("Before.", "p00"), cite])
     book = Book(title="t", lang="en", sections=[sec])
     proofread(book, Counter(), None)
-    assert [_inline_text(p.inlines) for p in cite.paras] == [
+    assert [inline_text(p.inlines) for p in cite.paras] == [
         "The Aztec Predict the Coming",
         "this structure was to lodge many men, serving them as a home; within they would eat.",
     ]

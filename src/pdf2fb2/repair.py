@@ -31,8 +31,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from pdf2fb2.book import Book, Cell, Inline, Section, Table
-from pdf2fb2.checks import OK, WARN, Check, _inline_text
+from pdf2fb2.book import Book, Cell, Inline, Section, Table, inline_text
+from pdf2fb2.checks import OK, WARN, Check
 from pdf2fb2.extract import Doc, Line
 
 MAX_CALLS = 20  # переделок на книгу, если в конфиге не сказано иное
@@ -67,7 +67,7 @@ SYSTEM = """Ты восстанавливаешь таблицу из книги
 
 
 def cell_text(c: Cell) -> str:
-    return " ".join(_inline_text(c.inlines).split())
+    return " ".join(inline_text(c.inlines).split())
 
 
 @dataclass

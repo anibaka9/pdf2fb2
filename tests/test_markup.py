@@ -5,7 +5,7 @@ import pytest
 from conftest import line
 
 from pdf2fb2 import checks
-from pdf2fb2.book import Image, Section, Table
+from pdf2fb2.book import Image, Section, Table, inline_text
 from pdf2fb2.build import build
 from pdf2fb2.extract import extract
 from pdf2fb2.fb2 import validate, write
@@ -63,7 +63,7 @@ def test_formula_and_table(markup_pdf, tmp_path):
     assert "(1)" in texts and any("=" in t for t in texts)
     tables = blocks(book, Table)
     assert len(tables) == 1
-    cells = [[checks._inline_text(c.inlines).strip() for c in r] for r in tables[0].rows]
+    cells = [[inline_text(c.inlines).strip() for c in r] for r in tables[0].rows]
     assert cells == [["Name", "Value", "Unit"], ["alpha", "12", "cm"], ["beta", "7", "kg"]]
     assert all(c.header for c in tables[0].rows[0])
     out = tmp_path / "m.fb2"

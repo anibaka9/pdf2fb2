@@ -16,8 +16,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from pdf2fb2.book import Book, Cite, Image, Inline, Para, Section, Styled, Text
-from pdf2fb2.checks import _inline_text
+from pdf2fb2.book import Book, Cite, Image, Inline, Para, Section, Styled, Text, inline_text
 from pdf2fb2.extract import Tick
 from pdf2fb2.llm import BudgetExceeded, Client, LLMError
 
@@ -40,7 +39,7 @@ def _is_code(p: Para) -> bool:
 
 
 def _broken(p: Para) -> bool:
-    t = _inline_text(p.inlines).rstrip()
+    t = inline_text(p.inlines).rstrip()
     return bool(t) and (t[-1].isalpha() or t[-1] in ",-–(") and not p.subtitle and not _is_code(p)
 
 
@@ -101,10 +100,10 @@ def _lift_images(book: Book) -> int:
                     and isinstance(nxt, Para)
                     and not nxt.subtitle
                     and not _is_code(nxt)
-                    and _inline_text(nxt.inlines).lstrip()[:1].islower()
+                    and inline_text(nxt.inlines).lstrip()[:1].islower()
                 ):
                     imgs = c[i + 1 : j]
-                    cut_word = _inline_text(b.inlines).rstrip().endswith("-")
+                    cut_word = inline_text(b.inlines).rstrip().endswith("-")
                     if cut_word or not any(x.formula for x in imgs):  # type: ignore[union-attr]
                         c[i + 1 : j + 1] = [nxt, *imgs]
                         moved += len(imgs)
@@ -116,7 +115,7 @@ def _lift_images(book: Book) -> int:
 
 
 def _merge_paras(a: Para, b: Para) -> Para:
-    ta, tb = _inline_text(a.inlines).rstrip(), _inline_text(b.inlines).lstrip()
+    ta, tb = inline_text(a.inlines).rstrip(), inline_text(b.inlines).lstrip()
     joiner = "" if ta.endswith("-") and tb[:1].islower() else " "
     inl: list[Inline] = list(a.inlines)
     # хвостовые пробелы A и головные B — внутри Text
@@ -243,7 +242,7 @@ def proofread(
     pairs = _pairs(book)
     ask: list[tuple[list, int]] = []
     for c, i in pairs:
-        tb = _inline_text(c[i + 1].inlines).lstrip()
+        tb = inline_text(c[i + 1].inlines).lstrip()
         if tb[:1].islower():
             res.stats["merge_auto"] += 1
         else:
@@ -264,13 +263,13 @@ def proofread(
         for start in range(0, len(ask), BATCH):
             chunk = ask[start : start + BATCH]
             items = "\n\n".join(
-                f"Вопрос {start + k}:\nA: …{_inline_text(c[i].inlines).strip()[-CONTEXT:]}\n"
-                f"B: {_inline_text(c[i + 1].inlines).strip()[:CONTEXT]}…"
+                f"Вопрос {start + k}:\nA: …{inline_text(c[i].inlines).strip()[-CONTEXT:]}\n"
+                f"B: {inline_text(c[i + 1].inlines).strip()[:CONTEXT]}…"
                 for k, (c, i) in enumerate(chunk)
             )
             decide.update(_ask(client, PROMPT_MERGE.format(items=items), res, "merge"))
             tick()
-    todo = [(c, i) for c, i in pairs if _inline_text(c[i + 1].inlines).lstrip()[:1].islower()]
+    todo = [(c, i) for c, i in pairs if inline_text(c[i + 1].inlines).lstrip()[:1].islower()]
     for k, (c, i) in enumerate(ask):
         if decide.get(k):
             todo.append((c, i))

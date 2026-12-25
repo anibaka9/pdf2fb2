@@ -53,9 +53,11 @@ from pdf2fb2.book import (
     Styled,
     Table,
     Text,
+    inline_text,
     plain,
 )
-from pdf2fb2.extract import BODY, HEADER, Doc, Line, Span, norm_key
+from pdf2fb2.extract import BODY, HEADER, Doc, Line, Span
+from pdf2fb2.text import norm_key
 
 SHARES = (0.01, 0.05, 0.2)
 RUNS = Path("~/books/bench-runs/mutations").expanduser()
@@ -395,7 +397,7 @@ def fragment(book: Book, lines: dict[str, Line], pages: set[int], cls: str) -> t
             continue
         parts = [line_para(lines[s]) for s in p.sources]
         repl[id(p)] = parts
-        broken += sum(len(plain(x.inlines)) >= 40 and checks._broken(_piece(x)) for x in parts)
+        broken += sum(len(plain(x.inlines)) >= 40 and checks.is_broken(_piece(x)) for x in parts)
         sites.append(Site(cls, page_of(p.sources), f"абзац «{plain(p.inlines)[:30]}…» построчно"))
     replace_blocks(book, repl)
     return sites, broken
@@ -411,7 +413,7 @@ def line_para(ln: Line) -> Para:
 
 
 def _piece(p: Para) -> checks.Piece:
-    return checks.Piece("para", checks._inline_text(p.inlines), p.sources)
+    return checks.Piece("para", inline_text(p.inlines), p.sources)
 
 
 def m_p3(base: Base, rng: random.Random, share: float) -> Mutant:
@@ -845,10 +847,10 @@ def _title_text(s: Section) -> str:
 
 def _expected_missing(base: Base, titles: list[str]) -> int:
     """Сколько из этих заголовков — пункты источника (их снятие «структура» может видеть)."""
-    from pdf2fb2.outline import _same
+    from pdf2fb2.outline import same_title
 
     want = [t for _, t in base.asm.built.structure.get("expected") or []]  # type: ignore[attr-defined]
-    return sum(any(_same(t, w) for w in want) for t in titles)
+    return sum(any(same_title(t, w) for w in want) for t in titles)
 
 
 def _find(lst_owner: list, sec: Section) -> int:

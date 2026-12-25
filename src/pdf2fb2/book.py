@@ -185,6 +185,23 @@ def plain(inlines: list[Inline]) -> str:
     return "".join(out)
 
 
+def inline_text(inlines: list[Inline]) -> str:
+    """Текст без меток сносок: метка «1» — не слово источника, а ссылка. Над- и подстрочное
+    отделено пробелами. Так текст книги сверяют с PDF проверки и этапы с моделью."""
+    out: list[str] = []
+    for x in inlines:
+        match x:
+            case NoteRef():
+                pass
+            case Styled(style="sup" | "sub", children=c):
+                out.append(f" {inline_text(c)} ")
+            case Styled(children=c) | Link(children=c):
+                out.append(inline_text(c))
+            case _:
+                out.append(plain([x]))
+    return "".join(out)
+
+
 def para(text: str, *sources: str) -> Para:
     """Короткая запись простого абзаца — для тестов и кода сборки."""
     return Para([Text(text)], list(sources))

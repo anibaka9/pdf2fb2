@@ -33,7 +33,7 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from pdf2fb2.checks import words
+from pdf2fb2.text import squash
 
 STAGE = "judge"
 PDF_WIDTH = 900  # пикселей по ширине страницы PDF
@@ -96,7 +96,7 @@ PROMPT = """{order}
 # находка противоречит сама себе (колонтитул PDF, которого в книге нет)
 IN_BOOK = {"T2", "T5"}
 
-_ORDER = {
+ORDER = {
     "pdf-first": "Картинка 1 — страница PDF (оригинал). Картинка 2 — то же место в книге.",
     "book-first": "Картинка 1 — место в книге. Картинка 2 — страница PDF (оригинал).",
 }
@@ -516,16 +516,12 @@ def build_prompt(pair: Pair, classes: list[tuple[str, str, str]], order: str) ->
     if pair.empty:
         partial += "\nДля этой страницы в книге ничего не нашлось — картинка книги пустая."
     return PROMPT.format(
-        order=_ORDER[order],
+        order=ORDER[order],
         partial=partial,
         classes="\n".join(f"- {i}: {n}. {d}" for i, n, d in classes),
         blocks="\n".join(pair.blocks) or "(пусто)",
         max_findings=MAX_FINDINGS,
     )
-
-
-def _squash(s: str) -> str:
-    return "".join(words(s))
 
 
 def verify(
@@ -536,7 +532,7 @@ def verify(
         raw = {"defects": raw}
     if not isinstance(raw, dict) or not isinstance(raw.get("defects"), list):
         return [], ["ответ не по схеме: нет списка defects"]
-    book_sq, pdf_sq = _squash(book_text), _squash(pdf_text)
+    book_sq, pdf_sq = squash(book_text), squash(pdf_text)
     out: list[Finding] = []
     dropped: list[str] = []
     seen: set[tuple[str, str]] = set()
@@ -556,7 +552,7 @@ def verify(
         found = ""
         if where:
             # цитата из нескольких кусков («A … B», «A | B»): каждый ищется отдельно
-            frags = [q for f in re.split(r"\s*(?:\||…|\.\.\.)\s*", where) if len(q := _squash(f))]
+            frags = [q for f in re.split(r"\s*(?:\||…|\.\.\.)\s*", where) if len(q := squash(f))]
             frags = [f for f in frags if len(f) >= 4] or frags
             if frags and all(f in book_sq for f in frags):
                 found = "book"
@@ -568,7 +564,7 @@ def verify(
         if cls in IN_BOOK and found == "pdf":
             dropped.append(f"{cls}: лишнее в книге, а цитата только в PDF «{where[:60]}»")
             continue
-        key = (cls, block or _squash(where)[:30])
+        key = (cls, block or squash(where)[:30])
         if key in seen:
             continue
         seen.add(key)

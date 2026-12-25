@@ -755,17 +755,17 @@ class BookIndex:
 
     def locate(self, quote: str, idx: list[int]) -> int | None:
         """Блок места `idx`, в тексте которого есть цитата (без пробелов и знаков)."""
-        from pdf2fb2.judge import _squash
+        from pdf2fb2.text import squash
 
-        q = _squash(quote)
+        q = squash(quote)
         if len(q) < 4:
             return None
         for i in idx:
-            if q in _squash(self.texts[i]):
+            if q in squash(self.texts[i]):
                 return i
-        frags = [f for f in (_squash(x) for x in re.split(r"…|\.\.\.|\|", quote)) if len(f) >= 4]
+        frags = [f for f in (squash(x) for x in re.split(r"…|\.\.\.|\|", quote)) if len(f) >= 4]
         for i in idx:
-            if frags and all(f in _squash(self.texts[i]) for f in frags):
+            if frags and all(f in squash(self.texts[i]) for f in frags):
                 return i
         return None
 
@@ -951,9 +951,9 @@ def _sha(p: Path) -> str:
 
 def _title(fb2: Path, bid: str = "") -> str:
     """«Название — авторы» книги сервиса; без названия (у книги — id задания) — пусто."""
-    from pdf2fb2.service import _fb2_meta
+    from pdf2fb2.fb2 import read_meta
 
-    t, a = _fb2_meta(fb2)
+    t, a = read_meta(fb2)
     if not t or t == bid:
         return ""
     return f"{t} — {a}" if a else t
@@ -1127,7 +1127,7 @@ CLS_PROMPT = """{order}
 
 
 def _cls_prompt(note: dict, classes: list, order: str, unit_text: str) -> str:
-    from pdf2fb2.judge import _ORDER
+    from pdf2fb2.judge import ORDER
 
     sev = {"blocker": " (человек отметил: мешает читать)", "minor": " (человек отметил: мелочь)"}
     if note.get("start") is not None and note.get("quote"):
@@ -1135,7 +1135,7 @@ def _cls_prompt(note: dict, classes: list, order: str, unit_text: str) -> str:
     else:
         target = f"Замечание ко всему абзацу: «{(unit_text or note.get('quote') or '')[:1500]}»"
     return CLS_PROMPT.format(
-        order=_ORDER[order],
+        order=ORDER[order],
         text=note["text"],
         severity=sev.get(note.get("severity") or "", ""),
         target=target,

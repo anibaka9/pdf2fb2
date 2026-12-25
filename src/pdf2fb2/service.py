@@ -40,13 +40,11 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from lxml import etree
-
 from pdf2fb2.client import progress_text
+from pdf2fb2.fb2 import read_meta
 
 MAX_UPLOAD = 512 * 1024 * 1024  # 512 МБ
 _ID = re.compile(r"^[0-9a-f]{16}$")
-FB2_NS = "{http://www.gribuser.ru/xml/fictionbook/2.0}"
 
 
 @dataclass
@@ -194,25 +192,6 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _fb2_meta(path: Path) -> tuple[str, str]:
-    """Название и авторы из готового FB2 — для списка и OPDS."""
-    try:
-        tree = etree.parse(str(path))
-    except (OSError, etree.XMLSyntaxError):
-        return "", ""
-    ti = tree.find(f".//{FB2_NS}title-info")
-    if ti is None:
-        return "", ""
-    title = ti.findtext(f"{FB2_NS}book-title") or ""
-    names = []
-    for a in ti.findall(f"{FB2_NS}author"):
-        parts = [a.findtext(f"{FB2_NS}{k}") or "" for k in ("first-name", "last-name")]
-        name = " ".join(p for p in parts if p) or a.findtext(f"{FB2_NS}nickname") or ""
-        if name:
-            names.append(name)
-    return title, ", ".join(names)
-
-
 # --- очередь ---------------------------------------------------------------------------
 
 
@@ -322,7 +301,7 @@ class Worker(threading.Thread):
                 progress=Tracker(self.store, job.id),
                 pages=self.store.path("books", job.id, ".pages.json"),
             )
-            title, authors = _fb2_meta(out)
+            title, authors = read_meta(out)
             fields = {"report": report.status, "title": title, "authors": authors}
             fields["status"] = "done"
         except Exception as e:  # noqa: BLE001 — задание падает, сервис живёт

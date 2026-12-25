@@ -49,34 +49,64 @@ def job_id(pdf: Path) -> str:
     return h.hexdigest()[:16]
 
 
+def unrotated(pdf: Path, dest: Path) -> Path:
+    """PDF, из которого читает конвейер: у повёрнутых страниц (`/Rotate`) поворот перенесён в
+    содержимое (`remove_rotation`), вид страницы тот же. Иначе текстовый слой приходит в
+    координатах неповёрнутой страницы, а картинка страницы — повёрнутой: вырезки областей
+    пустеют (`FzErrorArgument`, 23a), строки идут вертикально, подсветка «PDF рядом» съезжает.
+    Без повёрнутых страниц — сам `pdf`."""
+    import pymupdf
+
+    with pymupdf.open(pdf) as d:
+        if not any(pg.rotation for pg in d):
+            return pdf
+        with _lock(str(dest)):
+            if not dest.exists():
+                for pg in d:
+                    if pg.rotation:
+                        pg.remove_rotation()
+                tmp = dest.with_suffix(".tmp")
+                d.save(tmp, garbage=1, deflate=True)
+                tmp.replace(dest)
+    return dest
+
+
 class Job:
     def __init__(self, pdf: Path, work_root: Path) -> None:
-        self.pdf = pdf
+        self.pdf = pdf  # исходный файл: по нему id задания и имя книги
         self.dir = work_root / job_id(pdf)
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.src = unrotated(pdf, self.dir / "source.unrotated.pdf")  # из него читают этапы
+        # кэш IR повёрнутой книги — под своим именем: старый, с вертикальными строками, не годен
+        self._ir = "" if self.src == pdf else ".unrotated"
 
     def path(self, stage: str, name: str) -> Path:
         return self.dir / stage / name
 
+    def _extract(self, **kw) -> Doc:
+        doc = extract(self.src, **kw)
+        doc.source = str(self.pdf)
+        return doc
+
     def extract(self, force: bool = False, progress: Callable | None = None) -> Doc:
-        cache = self.path("extract", f"ir.v{EXTRACT_VERSION}.json")
+        cache = self.path("extract", f"ir.v{EXTRACT_VERSION}{self._ir}.json")
         if cache.exists() and not force:
             return Doc.load(cache)
-        doc = extract(self.pdf, progress=progress)
+        doc = self._extract(progress=progress)
         doc.save(cache)
         return doc
 
     def quick(self) -> Doc:
         """Начало книги за секунды: текстовый слой первых страниц без модели разметки, для
         сканов — tesseract нескольких страниц. Только для профиля (название, авторы)."""
-        cache = self.path("quick", f"ir.v{EXTRACT_VERSION}.json")
+        cache = self.path("quick", f"ir.v{EXTRACT_VERSION}{self._ir}.json")
         with _lock(str(cache)):  # сервис зовёт это из двух потоков: при загрузке и в сборке
             if cache.exists():
                 return Doc.load(cache)
-            doc = extract(self.pdf, max_pages=QUICK_PAGES, layout=False)
+            doc = self._extract(max_pages=QUICK_PAGES, layout=False)
             scans = pages_to_ocr(doc)
             for i in range(0, len(scans), QUICK_OCR_BATCH):
-                ocr_doc(doc, self.pdf, None, pages=scans[i : i + QUICK_OCR_BATCH])
+                ocr_doc(doc, self.src, None, pages=scans[i : i + QUICK_OCR_BATCH])
                 if (
                     sum(len(ln.text.strip()) for ln in doc.lines if ln.role == BODY)
                     >= QUICK_OCR_CHARS
@@ -92,14 +122,14 @@ class Job:
     ) -> tuple[Doc, checks.Check]:
         """Этап 9: распознать сканы и испорченные страницы; IR с распознанным текстом — в кэш."""
         mode = "vlm" if client is not None else "tess"
-        cache = self.path("ocr", f"ir.v{EXTRACT_VERSION}.{mode}.json")
+        cache = self.path("ocr", f"ir.v{EXTRACT_VERSION}{self._ir}.{mode}.json")
         meta = cache.with_suffix(".check.json")
         if cache.exists() and meta.exists() and not force:
             c = json.loads(meta.read_text(encoding="utf-8"))
             doc = Doc.load(cache)
             finish(doc)  # правила после распознавания могли измениться — OCR не повторяем
             return doc, checks.Check(**c)
-        res = ocr_doc(doc, self.pdf, client, progress=progress)
+        res = ocr_doc(doc, self.src, client, progress=progress)
         if client is None:
             status, summary = checks.WARN, f"{len(res.pages)} стр. только tesseract (без VLM)"
         else:
@@ -289,6 +319,7 @@ def convert(
         return lambda done, total: progress(name, done, total)
 
     job = Job(pdf, work_root)
+    pdf = job.src  # дальше этапы читают PDF без поворота страниц
     doc = job.extract(force=force, progress=stage("разметка"))
     extra = []
     from pdf2fb2.llm.client import BudgetExceeded

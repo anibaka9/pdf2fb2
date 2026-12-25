@@ -2,7 +2,7 @@
 
 Невиденный набор — для итоговой проверки, что правки не подогнаны под рабочие книги (CLAUDE.md, «Правки проверяются на невиденных книгах»). **Книги не открываются**: смотреть можно только сводку цифрами. Какие наборы уже засвечены — [`datasets.md`](../reference/datasets.md); как собран holdout6 и что он показал — [отчёт](../reports/2026-12-24-holdout6.md).
 
-Сейчас это `~/books/holdout6/`: 24 PDF, случайная выборка по срезам, `manifest.json`.
+Сейчас это `~/books/holdout6/`: 23 PDF (из 24 одна переведена в рабочий набор — поле `moved` манифеста), случайная выборка по срезам, `manifest.json`.
 
 ```sh
 systemd-run --user --scope -p MemoryMax=6G uv run pdf2fb2-lab holdout ~/books/holdout6 [--gold] [--judge-pages 6]

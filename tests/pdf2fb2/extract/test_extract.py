@@ -72,3 +72,41 @@ def test_google_notice_page_dropped(tmp_path):
     roles = {ln.text.strip()[:7]: ln.role for ln in doc.lines if ln.text.strip()}
     assert roles["This is"] == NOTICE and roles["on libr"] == NOTICE
     assert roles["Chapter"] == BODY
+
+
+def test_rotated_pages_read_unrotated(tmp_path):
+    """23a: страница с /Rotate (разворот альбомом) — текстовый слой в координатах видимой
+    страницы, строки горизонтальны; вырезка вокруг строк внизу не пустеет (FzErrorArgument)."""
+    import pymupdf
+
+    from pdf2fb2.stages.blocks import Block, crop
+
+    pdf = pymupdf.open()
+    pg = pdf.new_page(width=595, height=842)  # портрет; видимая страница — 842×595
+    pg.set_rotation(90)
+    # текст рисуем так, чтобы после поворота он читался прямо, — как в книгах МЦНМО
+    for i, y in enumerate((60, 300, 560)):
+        p = pymupdf.Point(40, y) * pg.derotation_matrix
+        pg.insert_text(p, f"Line number {i} of the spread text", rotate=90)
+    src = tmp_path / "rot.pdf"
+    pdf.save(src)
+
+    job = Job(src, tmp_path / "work")
+    assert job.src != src and job.src.exists()
+    doc = job.extract()
+    assert doc.source == str(src)
+    view = pymupdf.open(src)[0].rect  # то, что видит человек и рисует «PDF рядом»
+    body = [ln for ln in doc.lines if ln.text.strip().startswith("Line number")]
+    assert len(body) == 3
+    for ln in body:
+        x0, y0, x1, y1 = ln.bbox
+        assert x1 - x0 > y1 - y0  # горизонтальная строка
+        assert 0 <= x0 < x1 <= view.width and 0 <= y0 < y1 <= view.height
+
+    low = max(body, key=lambda ln: ln.bbox[3])
+    with pymupdf.open(job.src) as d:
+        assert crop(d, Block("g", 0, 1, [low], [low.text]))
+
+
+def test_unrotated_pdf_is_source_itself(book_pdf, tmp_path):
+    assert Job(book_pdf, tmp_path / "work").src == book_pdf
